@@ -1,0 +1,159 @@
+# GPU3D prototype
+
+`make debug GPU3D=1` (off by default) replaces the Super FX shape renderer,
+launch PC `$01:AC1D`, with native code from power-on. The native renderer
+([gpu3d.h](../../port/gpu3d.h)) walks the same object list, shape
+commands, matrices, visibility tests and colour tables as the GSU program,
+including the `$019E < 0` starfield (`$01:A8A6`). It sends flat-shaded
+polygons, lines, rectangles and dots, textured faces and billboards to the
+DS 3D engine ([gpu3d_run.h](../../port/gpu3d_run.h)). The DS 3D output
+takes the place of SNES BG1 on DS BG0 through the `SNESDS_3D_LAYER` option
+of snesrecomp-nds. Every other launch PC runs as before.
+
+## Textures
+
+Textured faces (colour word bit 14, `$42 = $FFFF`: the Corneria gate
+emblems, sparks) and billboards (objects with flag `$20`, `$01:CCA8`:
+explosions, smoke, bursts) take their texels from ROM banks `$12` and
+`$13`. Each byte holds two texels; the colour word's bit 7 picks the high
+nibble. The texture table at `$03:8918` gives each texture's address, the
+`(u, v)` sets at `$03:8A3E` a mask and one pair per corner. A bank and
+nibble make one sheet of 256 x 128 texels (row = address bits 8-14,
+column = address bits 0-7), so all textures are four sheets, 64 KiB at 4
+bits per texel. At boot `sf_g3_textures` decodes the four sheets from the
+player's ROM into VRAM bank D, which `GPU3D=1` takes from the ARM7 sample
+cache with snesrecomp-nds's `SNESDS_3D_TEXTURES` (the cache keeps bank C,
+128 KiB). Everything fits at once: there is no texture cache to evict.
+`make debug GPU3D=1 GPU3D_TEXTURES=0` leaves both banks as before (256 KiB
+sample cache); launches with textures then fall back.
+
+Measured on the emulated DS (`flight.sh`, `AUDIO_STATS=1` builds, 12-18):
+the Corneria window takes 19.874 s with textures, against 19.674 s for
+the renderer that left them out (explosions invisible) and 21.360 s
+with `GPU3D_TEXTURES=0` (those launches on the Super FX). The 128 KiB
+sample cache decodes 79 samples on that route against 54 with 256 KiB
+(4 flushes against 1), with no change in starvation or mixer repairs;
+see snesrecomp-nds PORTING.md. Audio has to be confirmed on hardware.
+
+- A textured face is a `G3_TEXPOLY`: the corners in camera space and their
+  sheet texels (texture address + `(u, v)`). The DS interpolates the
+  texels in perspective; the GSU's span loop (`$A4D0`) is affine in
+  screen space. Like the GSU (`$8E56`), a face with a corner behind the
+  eye (clip code `$10`) is left out.
+- A billboard is a `G3_SPRITE` in picture pixels: the GSU's size
+  (`$BC << scale + 2 * radius`), projection (`$CDFA`), clamp to 240 pixels
+  and left/right rejection, then a square of `mask + 1` texels from the
+  texture's address scaled over it, the animation frame chosen by the same
+  colour indirection as faces (`$46`).
+- Texel 0 is transparent. The palette is CGRAM palette 7 at the flip, as
+  for the flat colours: a new one goes into a ring of 16 texture palettes
+  (bank G) for the next VBlank, only when the colours change.
+- Each textured primitive takes its own polygon ID (48-63 in turn), so an
+  overlapping textured one is not skipped; flat colours use IDs 1-47.
+- The pace model does not count textured faces or billboards (as before),
+  so the guest timeline and the host logs stay those of the untextured
+  renderer.
+
+A launch falls back to the GSU program if a texture cannot be drawn: the
+sheets are not in VRAM (`g3_textures` false), a texture outside banks
+`$12`/`$13`, texels that cross a sheet row (the GSU carries into the next
+row), a shaded face (`$42 = $FFFE`), a textured face with fewer than 3 or
+more than 16 corners, or a flag `$20` object while `($01A2)` is nonzero
+(the GSU then draws its shape). None of these occurred on the two host
+routes (`SF_GPU3D_TEXLOG` below).
+
+The launch keeps its place in the schedule. It retires a number of Super
+FX instructions, then stops with the guest-visible RAM results of the real
+program in place: the right-half clear, the dot trail and starfield state,
+the HUD flag and particle ageing. The pace sets the number:
+
+- `GPU3D_PACE=model` (default): a duration fitted on the host from the
+  scene size over all 1282 native launches of the training route,
+  `39876 + 57 vertices + 511 faces + 1060 lines + 9/4 area + 65 rows +
+  4900 culled objects + 9512 when the starfield ran`. Over the Corneria
+  window it is 0.999 of the measured count, and within about 6% per
+  scene (the opening, with 4 native launches, 0.85).
+- `GPU3D_PACE=oracle`, `make debug` only: replays the count each flight
+  launch retired in the host probe (`build/gpu3d/pace.csv`). It is a
+  measurement aid and never ships.
+
+The picture flip is the scanout whose raster interrupt swaps the picture
+pages (`$4A`/`$4C`) and BG1's tile base, one tick after the guest reaches
+phase 6 (`$18` on the controls screen). The launch finished at phase 6
+is the one that flip shows. Its scene goes to the geometry engine at the
+flip, or at the next launch if that comes first (it reuses the scene
+buffer), with the colours CGRAM holds then and BG1's scroll. A swap in
+the scanout's raster interrupt reaches the screen with the next tick's
+frame, so the 3D swap is queued for that frame
+(`SnesDs_VideoHwQueue3dSwap`), and the 3D picture, the HUD and the
+backgrounds change at the same VBlank. `SF_GPU3D_FLIPS=1` on a host
+replay prints each page swap and whether it came during the scanout. Two native scenes waiting for one
+flip show the first at once (`early_swaps`). The 3D layer sits just behind BG1's
+low half, which the library moves to DS BG3: what the game draws into the
+picture after the 3D scene (comm-box faces) stays in front of it.
+
+A launch the prototype cannot translate runs the GSU program, and its
+picture is shown on BG1 with the 3D layer off. So does a launch while the
+screen is not in mode 1 or 2 or the picture is not the usual 224x192 4bpp
+one at `$2C00` (`G3_FAIL_SCREEN`), and any flip to a picture that no
+`$01:AC1D` launch drew. The layer also turns off on a screen in another
+mode (the map and briefing use mode 3).
+
+Missing: `D76B`, flag `$10` and `$40` objects, hidden faces in face mode
+`$48` (these fall back to the GSU program). Dither is drawn as the average of the two
+colours, or half alpha when one is colour 0. Fallbacks per scene on the
+two host routes: [scenes.awk](scenes.awk).
+
+## Present on change
+
+`make debug GPU3D=1 PRESENT=1` (off by default) builds snesrecomp-nds
+with `SNESDS_PRESENT_ON_CHANGE` (its PORTING.md, "Present on change").
+The game changes its picture once per 4-tick update, so most ticks show
+nothing new. A tick whose scanout shows the same registers, colours,
+sprites and visible VRAM as the frame on screen is not converted or
+published, and the next tick does not wait for a VBlank upload. The 3D
+scene is the game's own drawing, so `sf_g3_show` asks for a present at
+each flip and when the 3D layer turns on or off. Guest frames are capped
+at the SNES rate (60.0988 Hz). The host replays do not change.
+
+`COARSE=1` (with `CLOCKS=1`) adds constant CPU block costs
+([port/schedule.h](../../port/schedule.h)). On the timed 4 MiB
+interpreter with the GPU3D flight flags, the Corneria window took
+19.67 s, 16.81 s with `PRESENT=1` and 15.85 s with both (the original
+takes 14.98 s). With `COARSE=1` the host replays move: two of the 225
+window updates start one tick early or late, the phase order is the same,
+and the window keeps its 225 updates and both end ticks.
+
+## Tools
+
+Run from the game root with the build lock, after `make debug` (GPU3D=0
+for `dev.sh`), `sh tools/host/check.sh` and `sh tools/host/corneria.sh`.
+Both host scripts and `tools/cadence/flight.sh` detect a GPU3D build and
+skip the picture comparisons that no longer apply.
+
+| Command | Purpose |
+| --- | --- |
+| `sh tools/gpu3d/dev.sh` | Host probe ([dev.h](dev.h)). Records every launch's retired instructions in `build/gpu3d/pace.csv`. The guest log must stay identical. |
+| `SF_GPU3D_NATIVE=1 sh tools/gpu3d/dev.sh` | Also renders each launch natively and writes `build/gpu3d/scene.csv`: scene size, pixel match against the GSU picture ([raster.h](raster.h), textures sampled like the DS) and commit side effects; and `build/gpu3d/textures.csv`, one line per textured face or billboard met (drawn, behind the eye or fallback) with its texture, sheet, origin, mask and size. |
+| `SF_GPU3D_DUMP=1100,1150 ...` | Dumps RAM, VRAM and CGRAM of those launches into `build/gpu3d/dev`. |
+| `SF_GPU3D_DUMP_TEX=25 ...` | With `SF_GPU3D_NATIVE=1`: also dumps every 25th launch whose native scene draws a billboard or a textured face. |
+| `SF_GPU3D_ROUTE=campaign ...` | Replays the campaign route (after `sh tools/host/campaign.sh`); the CSVs start with `campaign-`. |
+| `SF_GPU3D_BISECT=N ...` | Reruns launch N with each object unlinked to find what draws a difference. |
+| `sh tools/gpu3d/oracle.sh build/gpu3d/pace.csv` | Writes the oracle table. `build.sh` calls it for `GPU3D_PACE=oracle`. |
+| `awk -f tools/gpu3d/compare-host.awk base.log gpu3d.log` | Compares two host Corneria logs on the guest fields only. |
+| `awk -v a=4951 -v b=5851 -f tools/gpu3d/compare-guest.awk ...` | `tools/gpu/compare-camera.awk` without the image check, for ARM9 flights. |
+| `SF_GPU3D_CONTEXT=1 sh tools/gpu3d/dev.sh` | Writes `build/gpu3d/context.csv`: each launch's screen setup (mode, BG1 map, scroll, layers, colour math) and the other launch PCs since the last one. |
+| `SF_GPU3D_LOG=file.csv sh tools/host/corneria.sh` (or `campaign.sh`) | With a GPU3D build: one line per launch, `launch,tick,mode,native,fail,prims,model`. |
+| `SF_PPU_REPORT=1` on any host replay | Adds a `ppu tick=...` line per tick: phase, BG mode, BG1 map, tile bases, BG1 and BG2 scroll, main and sub screen layers. |
+| `awk -f tools/gpu3d/scenes.awk route.log file.csv` | Native launches and fallbacks (with fail bits) per scene of the training or campaign route. |
+| `python3 tools/gpu3d/gsudis.py ROM BANK:ADDR [count]` | Super FX disassembler for reading the renderer's paths. |
+
+`make debug GPU3D=1 AUDIO_STATS=1` (measurement only) adds snesrecomp-nds's
+`SNESDS_ARM7_PCM_STATS` counters to the shared header at `0x0233E000`:
+sample cache misses, flushes by cause, peak use, decode time and peak ARM7
+load. Dump 256 bytes from there with the runner's `--dump`.
+
+A GPU3D flight changes the display hashes, so `tools/cadence/pictures.awk`
+rejects it. Score the run with `tools/cadence/flight.awk` directly. With a
+GPU3D image, `flight.sh` also dumps `g_sf_gpu3d`, the prototype's
+counters, to `build/measure/flight-gpu3d.bin`.

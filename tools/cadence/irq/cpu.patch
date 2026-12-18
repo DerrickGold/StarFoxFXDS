@@ -1,0 +1,536 @@
+--- a/port/game.c
++++ b/port/game.c
+@@ -1,8 +1,13 @@
+ /* US revision 2. The main CPU retains its C and guest stacks across
+  * video ticks. Both interrupt entries execute the code copied at reset. */
+-#include "sf_timing.h"
+ #include <stdio.h>
+ #include <stdlib.h>
++#if !SF_HOST
++#error "Host-only GO and IRQ timing probe"
++#endif
++#include "dma.h"
++#include "snes/snes.h"
++extern Snes *g_snes;
+ #include "snesds.h"
+ #include "snesds_shared.h"
+ #include "snesrecomp/game/bootstrap.h"
+@@ -38,7 +43,146 @@
+ /* Preserve naturally aligned transfers from the cartridge to VRAM. */
+ _Alignas(32) static uint8_t work[32768];
+ static const SnesDsGsu board = { &gsu, &g_sr_gsu_program, work, sizeof work };
++/* Observation only. Timing comes from the actual preceding CPU block,
++ * current data bus, channel descriptors and GSU retirement. No scene
++ * identifiers, sample hashes or frame numbers affect this estimate. */
++static unsigned issued, stolen, waits, launches, prior, debts;
++static bool pay_debt, hdma_charge;
++static FILE *event_log;
++static void dma_measure(unsigned channel, const DmaChannel *c)
++{
++    (void)channel;
++    if (!(gsu.sfr & SR_GSU_GO)) {
++        unsigned bytes = c->size ? c->size : 65536u;
++        stolen += 8u * (bytes + 1u);
++    }
++}
++
++#include "timing.h"
++extern const uint8_t *diagrom(void);
++static unsigned elapsed, overlaps, serial_blocks, irq_cycles;
++static unsigned long long calls, ops, unknown;
++static inline const uint8_t *diagbytes(unsigned pc) {
++    if ((pc>>16)==0x7e || (pc>>16)==0x7f) return g_ram + (pc&131071);
++    if ((pc & 0x7f0000) < 0x400000 && (pc & 65535)<8192) return g_ram+(pc&8191);
++    if (pc&0x8000u) return diagrom()+(((pc>>16)&31)*32768 + (pc&32767));
++    return NULL;
++}
++/* Read-only block decoder. Its start comes from a real emitted block.
++ * Estimate M/X-dependent lengths and stop at a control transfer. */
++static unsigned measure(unsigned pc,unsigned next,unsigned mx,unsigned dp,unsigned db) {
++    unsigned clocks=0;
++    /* A packed straight-line block can span hundreds of operations.
++     * Only read complete instructions within this program bank. The
++     * positive length check makes the byte budget strictly decrease. */
++    unsigned remaining=0x10000u-(pc&0xffffu);
++    while (remaining) {
++        const uint8_t *b=diagbytes(pc);
++        if (!b) {++unknown;break;}
++        unsigned op=*b;
++        const struct timing c=costs[mx][op];
++        if (!c.len || c.len>4 || c.len>remaining) {++unknown;break;}
++        remaining-=c.len;
++        clocks+=6*c.ticks+2*(c.len+c.bus);
++        if (c.flags&4 && dp)clocks+=6;
++        if (c.flags&8 && (db&0x7f)<64 && b[2]>=0x20 && b[2]<0x60) clocks-=2*c.bus;
++        ++ops;
++        pc+=c.len;
++        if (c.flags&1) {
++            if (c.flags&2 && pc!=next) clocks+=6;
++            break;
++        }
++        if (pc==next) break;
++        if (op==0xc2) mx &= ~(b[1]>>4)&3;
++        if (op==0xe2) mx |= (b[1]>>4)&3;
++    }
++    return clocks;
++}
++static unsigned measured_pc, measured_mode, measured_dp, measured_db;
++static bool measured_go;
++static void accrue(unsigned pc, CpuState *c, bool irq) {
++    if(measured_pc) {
++        unsigned t=measure(measured_pc,pc,measured_mode,measured_dp,measured_db);
++        if(measured_go)overlaps+=t;
++        else {
++            elapsed+=t;
++            if(irq) irq_cycles+=t;
++            ++serial_blocks;
++        }
++    }
++    measured_go=(gsu.sfr & SR_GSU_GO)!=0;
++    measured_pc=pc;measured_mode=2*c->m_flag+c->x_flag;
++    measured_dp=(uint8_t)c->D;
++    measured_db=c->DB;
++    ++calls;
++}
++
++static unsigned serial_gsu, begin_clock, last_line=~0u;
++static bool active, launch, duplicate;
++static unsigned unavailable[263], hdma_sum, misses;
++/* Build CPU-inaccessible time from live HDMA descriptors. Group refresh
++ * and controller steals at line granularity. No bus-side effects. */
++static void calendar(unsigned raster) {
++    static const unsigned lengths[]={1,2,2,4,4,4,2,4};
++    unsigned dma[262]={0},n0=0;
++    if(hdma_charge)for(unsigned i=0;i<8;i++){
++        const DmaChannel*c=&g_snes->dma->channel[i];
++        if(!c->hdmaActive)continue;
++        unsigned start=((unsigned)c->aBank<<16)|c->aAdr;
++        unsigned fixed=8+16*c->indirect;
++        if(!n0)n0=18;
++        n0+=fixed;
++        for(unsigned l=0;l<=224;){
++            const uint8_t *p=diagbytes(start++);
++            if(!p){++misses;break;}
++            unsigned rep=*p;
++            if(!rep)break;
++            if(c->indirect)start+=2;
++            unsigned amt=(rep&127u)?(rep&127u):128u;
++            for(unsigned j=0;j<amt&&l<=224;j++,l++){
++                if(!dma[l])dma[l]=18;
++                dma[l]+=8;
++                if(!j || (rep&128)){
++                    dma[l]+=lengths[c->mode]*8;
++                    if(!c->indirect)start+=lengths[c->mode];
++                }
++                if(c->indirect&&j+1==amt)dma[l]+=16;
++            }
++        }
++    }
++    unavailable[0]=hdma_sum=0;
++    for(unsigned i=0;i<262;i++){
++        unsigned l=(i+raster)%262;
++        unsigned cost=(dma[l]+(l?0:n0));
++        hdma_sum+=cost;
++        unavailable[i+1]=unavailable[i]+(40)+cost;
++    }
++}
++static unsigned time_correction(unsigned clock) {
++    unsigned rows=(clock+682)/1364;
++    if(rows>262)rows=262;
++    return unavailable[rows];
++}
++static unsigned master(unsigned t) {
++    unsigned now=t;
++    for(int i=0;i<5;++i){
++        unsigned v=t+time_correction(now);
++        if(v==now)break;
++        now=v;
++    }
++    return now;
++}
++static unsigned cpu_available(unsigned clock) {return clock-time_correction(clock);}
++static unsigned clock_floor(void) {
++    return master(elapsed+stolen+serial_gsu+prior);
++}
++static unsigned checkmask(void) {
++    unsigned mask=0;
++    for(int i=0;i<8;++i) if(g_snes->dma->channel[i].hdmaActive)mask|=1u<<i;
++    return mask;
++}
+ static bool inside_irq SNESRECOMP_HOT_BSS;
++static unsigned usedcredit, overlapped;
+ static uint32_t resume_pc SNESRECOMP_HOT_BSS;
+ enum { kIrq = 0x010c, kNmi = 0x0108 };
+
+@@ -77,15 +221,13 @@
+ {
+     (void)context;
+     (void)runner;
++    /* Checkpoints deliberately suppress reentry during an IRQ. The
++     * runner still publishes the actual executed blocks. */
++    if (event->type == SR_EVENT_EXECUTION_BLOCK && inside_irq) accrue(event->pc24, &g_cpu,true);
+     if (event->type != SR_EVENT_ERROR) return;
+     g_sf.source = event->source_pc24;
+     g_sf.target = event->pc24;
+     g_sf.error = event->error_code;
+-#ifdef SF_HOST
+-    fprintf(stderr, "Runner error %u (%s) at %06lx -> %06lx\n",
+-        (unsigned)event->error_code, event->label ? event->label : "no label",
+-        (unsigned long)g_sf.source, (unsigned long)g_sf.target);
+-#endif
+     fail(1);
+ }
+
+@@ -100,65 +242,22 @@
+     fail(2);
+ }
+
+-#ifndef SF_COARSE
+-#define SF_COARSE 0
+-#endif
+-#if SF_CLOCKS && SF_COARSE
+-/* COARSE=1 (port/schedule.h): blocks charge a constant against this budget
+- * instead of the live counter. Settle it into the counter before anything
+- * reads or moves time, including every switch back to the host. */
+-static struct { uint32_t *counter; uint32_t start, left; } coarse SNESRECOMP_HOT_BSS;
+-static inline void coarse_settle(void)
+-{
+-    if (coarse.counter) {
+-        *coarse.counter += coarse.start - coarse.left;
+-        coarse.counter = NULL;
+-        coarse.left = 0;
+-    }
+-}
+-#else
+-#define coarse_settle() ((void)0)
+-#endif
+-
+ static void suspend(void *context)
+ {
+     (void)context;
+-    coarse_settle();
+     SnesDs_CoroutineSwitch(&game_sp, host_sp);
+ }
+-
+-#if SF_GPU3D
+-#include "gpu3d_run.h"
+-#else
+-#define sf_gsu_step sr_gsu_step
+-#endif
+-#if defined(SF_CONTACT_PROBE)
+-#include "../tools/contact/probe.h"
+-#elif defined(SF_CONTACT_CHECK)
+-#include "../tools/contact/hooks.h"
+-#else
+-#define SF_CONTACT_PROBE_IRQ(vector, begin) ((void)0)
+-#endif
+-#if SF_CLOCKS
+-#include "schedule.h"
+-#endif
+-#if SF_CONTACT
+-#include "contact.h"
+-#endif
+-#if SF_UPLOAD
+-#include "upload.h"
+-#endif
+
+ static void interrupt(uint32_t vector)
+ {
+     const uint16_t stack = g_cpu.S;
+     const uint8_t bank = g_cpu.PB;
+     const unsigned hint = g_cpu.host_return_valid;
+-#if SF_CLOCKS
+-    PendingBlock saved = enter_handler();
+-#endif
+-    SF_CONTACT_PROBE_IRQ(vector, true);
++    unsigned savedpc=measured_pc, savedmode=measured_mode,saveddp=measured_dp,saveddb=measured_db;
++    bool savedgo=measured_go;
++    measured_pc=0;
+     inside_irq = true;
++    if (!(gsu.sfr&SR_GSU_GO)) elapsed+=58;
+     cpu_mirrors_to_p(&g_cpu);
+     cpu_push_interrupt_frame(&g_cpu);
+     cpu_write16(&g_cpu, 0, (uint16_t)(g_cpu.S + 2), (uint16_t)resume_pc);
+@@ -171,12 +270,9 @@
+     g_cpu.host_return_valid = hint;
+     cpu_mirrors_to_p(&g_cpu);
+     if (result != RECOMP_RETURN_NORMAL || g_cpu.S != stack || g_fail) fail(4);
+-#if SF_CLOCKS
+-    retire_block(0);
+-    pending = saved;
+-#endif
++    accrue(0,&g_cpu,true);
++    { measured_pc=savedpc;measured_mode=savedmode;measured_dp=saveddp;measured_db=saveddb; measured_go=savedgo; }
+     inside_irq = false;
+-    SF_CONTACT_PROBE_IRQ(vector, false);
+ }
+
+ /* Fast negative check for idle blocks. A collision can only cause an
+@@ -200,26 +296,69 @@
+  * guest acknowledges with a 16-bit read of $3030 in the IRQ stub. */
+ static void checkpoint(CpuState *cpu, uint32_t pc)
+ {
++    accrue(pc, cpu, inside_irq);
+     g_sf.pc = pc;
+-    if (inside_irq) {
+-#if SF_CLOCKS
+-        interrupt_block(cpu, pc);
+-#endif
+-        return;
+-    }
++    if (inside_irq) return;
+     resume_pc = pc;
+     if (g_fail) fail(3);
+-    const bool synchronous = pc == kSyncWait;
+-    const bool polling = synchronous || pc == kDeferredWait;
+-#if SF_CLOCKS
+-    timed_checkpoint(cpu, pc, polling, synchronous);
+-#else
++    const unsigned pace=gsu.clsr?925:370;
++    /* Never re-enter an IRQ, release a blocked cart or interrupt a
++     * CPU-only window. This is an experiment on GO-adjacent work. */
++    if(g_snes->vIrqEnabled && g_sf.irq && !cpu->_flag_I && !cpu->emulation && !(gsu.sfr & (SR_GSU_GO|SR_GSU_IRQ)) &&
++       clock_floor()>=1364*262u && issued>0) {
++        ++waits;
++        cpu_yield_execution(suspend,NULL);
++    }
+     if (gsu.sfr & SR_GSU_GO) {
+-        unsigned n = sf_gsu_step(&gsu, polling ? 16384 : 32);
+-        if (polling && !n) fail(10);
+-        if (!(gsu.sfr & SR_GSU_GO)) ++g_sf.done;
+-    }
+-#endif
++        bool polling = pc == kSyncWait || pc == kDeferredWait;
++        /* Snes9x allows a launch burst when the line has not already
++         * issued one. While CPU work overlaps, only use lines elapsed.
++         * The existing synchronous wait may run through a deadline. */
++        if(!active) {
++            active=true;
++            overlapped=overlaps;
++            usedcredit=0;
++            begin_clock=clock_floor();
++            duplicate=(begin_clock/1364==last_line);
++            launch=!duplicate;
++            ++launches;
++        }
++        unsigned floor=begin_clock/1364+duplicate;
++        unsigned ceiling=floor<262?(262-floor)*pace:0;
++        unsigned cpu_time=overlaps-overlapped;
++        cpu_time=master(cpu_available(begin_clock)+cpu_time)-begin_clock;
++        if((pc==0x7e4f3a || !polling) && !cpu->_flag_I && !cpu->emulation &&
++           (usedcredit>=ceiling || (!polling && begin_clock+cpu_time>=1364*262u))) {
++            ++waits;
++            cpu_yield_execution(suspend,NULL);
++            floor=begin_clock/1364;
++            ceiling=floor>=262?0:(262-floor)*pace;
++            cpu_time=0;
++        }
++        unsigned budget=polling?16384u:32u;
++        if(!polling) {
++            unsigned cycles=(begin_clock+cpu_time)/1364;
++            unsigned chunks=cycles>floor?cycles-floor:0;
++            if(launch && !chunks)chunks=1;
++            unsigned credit=chunks*pace;
++            budget=credit>usedcredit?credit-usedcredit:0;
++        }
++        if(ceiling>usedcredit && budget>ceiling-usedcredit)budget=ceiling-usedcredit;
++        unsigned n=budget?sr_gsu_step(&gsu,budget):0;
++        usedcredit+=n;
++        issued+=n;
++        if(polling && !n)fail(10);
++        if(!(gsu.sfr&SR_GSU_GO)){
++            ++g_sf.done;
++            unsigned chunks=(usedcredit+pace-1)/pace;
++            last_line=(launch && chunks==1)?floor:~0u;
++            unsigned finish=(launch && chunks==1)?begin_clock:(floor+chunks)*1364;
++            if(!polling && finish<begin_clock+cpu_time)finish=begin_clock+cpu_time;
++            serial_gsu+=cpu_available(finish)-cpu_available(begin_clock);
++            active=false;
++        }
++    }
++    measured_go=(gsu.sfr&SR_GSU_GO)!=0;
+     if (gsu.fault) fail(11);
+     const bool site = scheduled[pc & 255];
+ #define SITE(addr) case addr:
+@@ -237,9 +376,6 @@
+             break;
+         }
+     }
+-#if SF_CLOCKS && SF_COARSE && SR_CLOCK_INLINE_ENABLED
+-    coarse_arm();
+-#endif
+     if (cpu->_flag_I || cpu->emulation) return;
+     if (gsu.sfr & SR_GSU_IRQ) interrupt(kIrq);
+ #undef SITE
+@@ -263,53 +399,21 @@
+ static inline bool try_checkpoint(const CpuState *cpu, uint32_t token)
+ {
+     const uint32_t pc = token & 0xffffffu;
+-#if SF_COARSE
+-    /* A block with a constant cost and no exact bit: charge the pending
+-     * block's constant against the budget coarse_arm() left before the
+-     * deadline. The Super FX state can change only in an exact block. */
+-    if ((token >> 24) - 1u < 127u && !scheduled[pc & 255u] &&
+-        (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) == pending.charge) {
+-        const uint32_t clocks = sr_clock_coarse_clocks(pending.token);
+-        if (clocks && clocks <= coarse.left) {
+-            coarse.left -= clocks;
+-            pending.token = token;
+-            g_sf.pc = pc;
+-            return true;
+-        }
+-    }
+-    coarse_settle();
+-#endif
+     if (inside_irq || g_fail || gsu.fault || scheduled[pc & 255u] ||
+         (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) != pending.charge)
+         return false;
+     uint32_t clocks;
+-#if SF_COARSE
+-    /* Most pending blocks carry their constant: skip the call. */
+-    if (pending.token >> 24) clocks = sr_clock_coarse_clocks(pending.token);
+-    else if (!estimate_pending(&pending, pc, &clocks))
+-        return false;
+-#else
+     /* The generated timing index can follow proved continuations.
+      * A miss leaves the charge intact for the complete estimator. */
+     if (!sr_clock_try_span(pending.token, pc, pending.mx, pending.dp, pending.db, &clocks) &&
+         !estimate_pending(&pending, pc, &clocks))
+         return false;
+-#endif
+     if (!sr_gsu_try_deadline(&timing, &deadline, clocks, pending.charge ? current_pace() : 0u))
+         return false;
+     g_sf.pc = pc;
+     /* This path never interrupts or yields. checkpoint() or poll() sets
+      * resume_pc before any IRQ or switch back to the host. */
+     pending = capture_block(cpu, token, pending.charge);
+-#if SF_COARSE
+-    /* coarse_arm() for the state just checked: the same guards held, and
+-     * the charge left the counter before the deadline. */
+-    {
+-        uint32_t *counter = pending.charge ? &timing.concurrent : &timing.cpu;
+-        coarse.counter = counter;
+-        coarse.start = coarse.left = deadline.limit - (*counter + deadline.bias) - 1u;
+-    }
+-#endif
+     return true;
+ }
+
+@@ -361,7 +465,6 @@
+ static unsigned reserve_loop(const CpuState *cpu, const uint32 *heads,
+                              unsigned length, unsigned trips)
+ {
+-    coarse_settle();
+     if (inside_irq || g_fail || gsu.fault || !deadline.limit ||
+         (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) != pending.charge)
+         return 0;
+@@ -388,9 +491,6 @@
+     if (accepted) {
+         pending = last;
+         g_sf.pc = last.token;
+-#if SF_COARSE
+-        coarse_arm();
+-#endif
+     }
+     return accepted;
+ }
+@@ -428,11 +528,25 @@
+ static void raster(void *context, uint32_t line)
+ {
+     (void)context;
+-#if SF_CLOCKS
+-    end_period(line);
+-#else
+     (void)line;
+-#endif
++    accrue(0,&g_cpu,false);
++    if (event_log)
++        fprintf(event_log,"%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%04x,%u,%u,%u,%u,%llu,%llu,%llu,%u,%u,%u,%u,%u,%u,%u,%u\n",
++                (unsigned)g_sf.ticks, line, g_ram[0x15bb] + (g_ram[0x15bc]<<8),
++                g_ram[0], issued, stolen, waits, launches, gsu.clsr, g_ram[0x14e3],
++                g_ram[0x1200], gsu.sfr,elapsed,overlaps,serial_blocks,irq_cycles,calls,ops,unknown,serial_gsu,checkmask(),g_snes->hTimer,g_snes->hIrqEnabled,clock_floor(),hdma_sum,misses,debts);
++    /* Partial overrun can occur in a synchronous poll. Preserve it
++     * into the next period as CPU work. With no vertical timer or a
++     * multi-period gap, the current approximation cannot infer phase. */
++    prior=pay_debt && issued && clock_floor()>1364*262u?clock_floor()-1364*262u:0;
++    if(!g_snes->vIrqEnabled || prior>=1364u*262u)prior=0;
++    debts+=prior;
++    elapsed=overlaps=serial_blocks=irq_cycles=0;
++    issued = stolen = waits = launches = 0;
++    usedcredit=overlapped=0;
++    begin_clock=serial_gsu=0;last_line=~0u;
++    launch=duplicate=false;
++    calendar(line);
+     if (!g_cpu._flag_I) {
+         interrupt(kIrq);
+         ++g_sf.irq;
+@@ -441,9 +555,6 @@
+
+ static void draw_frame(void)
+ {
+-#if SF_GPU3D
+-    sf_g3_frame(false);
+-#endif
+     SrRunnerHandle *runner = RtlGameRunner();
+     SrGenerationSnapshot gen = { .struct_size = SR_GENERATION_SNAPSHOT_V2_SIZE };
+     const SrPpuFramePolicy policy = { .struct_size = SR_PPU_FRAME_POLICY_V2_SIZE };
+@@ -457,13 +568,6 @@
+     };
+     SrPpuScanoutResult result = { .struct_size = SR_PPU_SCANOUT_RESULT_V2_SIZE };
+     if (api->run_ppu_scanout(runner, &request, &result) != SR_RESULT_OK) fail(8);
+-#if SF_CLOCKS
+-    finish_scanout();
+-#endif
+-#if SF_GPU3D
+-    /* A raster interrupt can reach the flip during the scanout. */
+-    sf_g3_frame(true);
+-#endif
+ #if SF_CAMERA_PROBE && !defined(SF_HOST)
+     /* The polygon list may span several guest ticks. Use the same
+      * completed-picture boundary as the host capture. */
+@@ -476,25 +580,20 @@
+     api = sr_runner_get_api(SR_RUNNER_ABI_VERSION);
+     if (!api) return false;
+     RtlReset(1);
+-#if SF_CLOCKS
+-    if (g_dma_start_trace_hook && g_dma_start_trace_hook != clock_dma) return false;
+-    pending.charge = EMPTY_BLOCK;
+-    deadline.limit = 0;
+-    g_dma_start_trace_hook = clock_dma;
+-    g_sr_nested_block_observer = interrupt_block;
+-#endif
++    pay_debt = getenv("SF_SKIP_DEBT") == NULL;
++    hdma_charge = getenv("SF_SKIP_HDMA") == NULL;
++    const char *path = getenv("SF_EVENTS");
++    if (path && !(event_log=fopen(path, "wx"))) return false;
++    g_dma_start_trace_hook = dma_measure;
+ #if SF_CAMERA_PROBE && !defined(SF_HOST)
+     sr_gsu_set_region_hook(&gsu, camera_offer, NULL);
+ #elif SF_POLYGONS
+     sr_gsu_set_region_hook(&gsu, sf_polygon, NULL);
+ #endif
+     cpu_state_init(&g_cpu, g_ram);
+-#if SF_GPU3D
+-    sf_g3_textures(&gsu);
+-#endif
+     const SrEventSubscription events = {
+         .struct_size = SR_EVENT_SUBSCRIPTION_V2_SIZE,
+-        .event_mask = SR_EVENT_MASK_ERROR,
++        .event_mask = SR_EVENT_MASK_ERROR | SR_EVENT_MASK_EXECUTION_BLOCK,
+         .callback = observe,
+     };
+     uint64_t token;
+@@ -512,13 +611,7 @@
+     .struct_size = RTL_GAME_EXECUTION_API_V4_SIZE,
+     .run_frame = run_frame,
+     .draw_ppu_frame = draw_frame,
+-#if defined(SF_CONTACT_PROBE)
+-    .execution_checkpoint = contact_probe_checkpoint,
+-#elif defined(SF_CONTACT_CHECK)
+-    .execution_checkpoint = sf_ct_check_checkpoint,
+-#else
+     .execution_checkpoint = checkpoint,
+-#endif
+     .poll_wait = poll,
+ };
+ #if !SNESRECOMP_APU_IPL_BYTES

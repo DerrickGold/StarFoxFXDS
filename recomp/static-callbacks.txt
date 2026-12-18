@@ -1,0 +1,657 @@
+# Static callback inventory for the object dispatcher at $1F:D32F and the
+# level-script interpreter at $03:EDAB (docs/CARTRIDGE.md, "Static
+# callback coverage").
+#
+# DISCOVERY=1 uses this as a post-generation check only. The inventory
+# contains the targets left out of the original default configuration.
+# Adding them by hand originally raised the decode count from 5,974 to
+# 13,812 and overflowed the DS image by 1,768,276 bytes. A host-only
+# or larger-memory build can take any section by appending its lines to
+# the named cfg; bank05.cfg is a new file. All targets are entered M1/X0.
+#
+
+## bank00.cfg (7 funcs)
+# Literal callback stores that auto_rtl_fields does not pair: the bank
+# byte sits on another path, or the store uses absolute,Y.
+func Entry00_EE08 EE08 entry_mx:1,0  # A at $00:E8F6
+func Entry00_F53D F53D entry_mx:1,0  # B at $00:F176
+func Entry00_F547 F547 entry_mx:1,0  # A at $00:F17C
+
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry00_F99F F99F entry_mx:1,0  # selector $E5
+func Entry00_FA62 FA62 entry_mx:1,0  # selector $E9
+func Entry00_FABA FABA entry_mx:1,0  # selector $ED
+
+# Callbacks named inline by level-script commands $86 and $0A.
+func Entry00_E8D4 E8D4 entry_mx:1,0  # $86 at 1F:ECA2
+
+## bank03.cfg (1 funcs)
+# Level-script calls: $2C predicates and $7A stacked calls (address + 1).
+func Entry03_9877 9877 entry_mx:1,0  # $7A at 05:83CB
+
+## bank04.cfg (10 funcs)
+# Literal callback stores that auto_rtl_fields does not pair: the bank
+# byte sits on another path, or the store uses absolute,Y.
+func Entry04_F326 F326 entry_mx:1,0  # A at $04:EE5A
+func Entry04_FBE1 FBE1 entry_mx:1,0  # A at $04:FA06
+
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry04_EE35 EE35 entry_mx:1,0  # selector $8F
+func Entry04_F687 F687 entry_mx:1,0  # selector $6A
+func Entry04_F890 F890 entry_mx:1,0  # selector $8E
+func Entry04_F919 F919 entry_mx:1,0  # selector $8D
+func Entry04_F91F F91F entry_mx:1,0  # selector $8B
+func Entry04_F9E0 F9E0 entry_mx:1,0  # selector $8C
+
+# Callbacks named inline by level-script commands $86 and $0A.
+func Entry04_F5D3 F5D3 entry_mx:1,0  # $0A at 0D:A15C (+4 more)
+func Entry04_F62D F62D entry_mx:1,0  # $0A at 05:8954 (+10 more)
+
+## bank05.cfg (new file, 159 funcs)
+bank = 05
+
+# Level-script inline code after command $78; it returns the next
+# stream index in X.
+func Entry05_839A 839A entry_mx:1,0  # $78 at 05:8399
+func Entry05_83D0 83D0 entry_mx:1,0  # $78 at 05:83CF
+func Entry05_8599 8599 entry_mx:1,0  # $78 at 05:8598
+func Entry05_8696 8696 entry_mx:1,0  # $78 at 05:8695
+func Entry05_8722 8722 entry_mx:1,0  # $78 at 05:8721
+func Entry05_8742 8742 entry_mx:1,0  # $78 at 05:8741
+func Entry05_8751 8751 entry_mx:1,0  # $78 at 05:8750
+func Entry05_8766 8766 entry_mx:1,0  # $78 at 05:8765
+func Entry05_8775 8775 entry_mx:1,0  # $78 at 05:8774
+func Entry05_878D 878D entry_mx:1,0  # $78 at 05:878C
+func Entry05_8C9A 8C9A entry_mx:1,0  # $78 at 05:8C99
+func Entry05_8CAF 8CAF entry_mx:1,0  # $78 at 05:8CAE
+func Entry05_8CBE 8CBE entry_mx:1,0  # $78 at 05:8CBD
+func Entry05_8CD5 8CD5 entry_mx:1,0  # $78 at 05:8CD4
+func Entry05_8F7F 8F7F entry_mx:1,0  # $78 at 05:8F7E
+func Entry05_9237 9237 entry_mx:1,0  # $78 at 05:9236
+func Entry05_9335 9335 entry_mx:1,0  # $78 at 05:9334
+func Entry05_934A 934A entry_mx:1,0  # $78 at 05:9349
+func Entry05_9359 9359 entry_mx:1,0  # $78 at 05:9358
+func Entry05_9370 9370 entry_mx:1,0  # $78 at 05:936F
+func Entry05_94C1 94C1 entry_mx:1,0  # $78 at 05:94C0
+func Entry05_9715 9715 entry_mx:1,0  # $78 at 05:9714
+func Entry05_98BF 98BF entry_mx:1,0  # $78 at 05:98BE
+func Entry05_98E0 98E0 entry_mx:1,0  # $78 at 05:98DF
+func Entry05_98F9 98F9 entry_mx:1,0  # $78 at 05:98F8
+func Entry05_9949 9949 entry_mx:1,0  # $78 at 05:9948
+func Entry05_9958 9958 entry_mx:1,0  # $78 at 05:9957
+func Entry05_996B 996B entry_mx:1,0  # $78 at 05:996A
+func Entry05_9B59 9B59 entry_mx:1,0  # $78 at 05:9B58
+func Entry05_9B6E 9B6E entry_mx:1,0  # $78 at 05:9B6D
+func Entry05_9B80 9B80 entry_mx:1,0  # $78 at 05:9B7F
+func Entry05_9DC2 9DC2 entry_mx:1,0  # $78 at 05:9DC1
+func Entry05_9DD7 9DD7 entry_mx:1,0  # $78 at 05:9DD6
+func Entry05_9DE9 9DE9 entry_mx:1,0  # $78 at 05:9DE8
+func Entry05_9E66 9E66 entry_mx:1,0  # $78 at 05:9E65
+func Entry05_9F59 9F59 entry_mx:1,0  # $78 at 05:9F58
+func Entry05_9F6E 9F6E entry_mx:1,0  # $78 at 05:9F6D
+func Entry05_9F7D 9F7D entry_mx:1,0  # $78 at 05:9F7C
+func Entry05_9F94 9F94 entry_mx:1,0  # $78 at 05:9F93
+func Entry05_A236 A236 entry_mx:1,0  # $78 at 05:A235
+func Entry05_A92C A92C entry_mx:1,0  # $78 at 05:A92B
+func Entry05_B670 B670 entry_mx:1,0  # $78 at 05:B66F
+func Entry05_BDE9 BDE9 entry_mx:1,0  # $78 at 05:BDE8
+func Entry05_BDFE BDFE entry_mx:1,0  # $78 at 05:BDFD
+func Entry05_BE0D BE0D entry_mx:1,0  # $78 at 05:BE0C
+func Entry05_BE3A BE3A entry_mx:1,0  # $78 at 05:BE39
+func Entry05_C0AB C0AB entry_mx:1,0  # $78 at 05:C0AA
+func Entry05_C0D1 C0D1 entry_mx:1,0  # $78 at 05:C0D0
+func Entry05_C1B6 C1B6 entry_mx:1,0  # $78 at 05:C1B5
+func Entry05_C252 C252 entry_mx:1,0  # $78 at 05:C251
+func Entry05_C26A C26A entry_mx:1,0  # $78 at 05:C269
+func Entry05_C2A9 C2A9 entry_mx:1,0  # $78 at 05:C2A8
+func Entry05_C2BE C2BE entry_mx:1,0  # $78 at 05:C2BD
+func Entry05_C2CD C2CD entry_mx:1,0  # $78 at 05:C2CC
+func Entry05_C2E4 C2E4 entry_mx:1,0  # $78 at 05:C2E3
+func Entry05_C2F9 C2F9 entry_mx:1,0  # $78 at 05:C2F8
+func Entry05_C3FC C3FC entry_mx:1,0  # $78 at 05:C3FB
+func Entry05_CBFD CBFD entry_mx:1,0  # $78 at 05:CBFC
+func Entry05_CD0E CD0E entry_mx:1,0  # $78 at 05:CD0D
+func Entry05_CD8F CD8F entry_mx:1,0  # $78 at 05:CD8E
+func Entry05_CDA1 CDA1 entry_mx:1,0  # $78 at 05:CDA0
+func Entry05_CDB3 CDB3 entry_mx:1,0  # $78 at 05:CDB2
+func Entry05_CDC5 CDC5 entry_mx:1,0  # $78 at 05:CDC4
+func Entry05_CDD7 CDD7 entry_mx:1,0  # $78 at 05:CDD6
+func Entry05_CDE9 CDE9 entry_mx:1,0  # $78 at 05:CDE8
+func Entry05_CDFB CDFB entry_mx:1,0  # $78 at 05:CDFA
+func Entry05_CE0D CE0D entry_mx:1,0  # $78 at 05:CE0C
+func Entry05_CE1F CE1F entry_mx:1,0  # $78 at 05:CE1E
+func Entry05_CE31 CE31 entry_mx:1,0  # $78 at 05:CE30
+func Entry05_CE4A CE4A entry_mx:1,0  # $78 at 05:CE49
+func Entry05_CE5C CE5C entry_mx:1,0  # $78 at 05:CE5B
+func Entry05_CE7A CE7A entry_mx:1,0  # $78 at 05:CE79
+func Entry05_CE93 CE93 entry_mx:1,0  # $78 at 05:CE92
+func Entry05_CEAC CEAC entry_mx:1,0  # $78 at 05:CEAB
+func Entry05_CEC5 CEC5 entry_mx:1,0  # $78 at 05:CEC4
+func Entry05_CEDE CEDE entry_mx:1,0  # $78 at 05:CEDD
+func Entry05_CEF7 CEF7 entry_mx:1,0  # $78 at 05:CEF6
+func Entry05_CF09 CF09 entry_mx:1,0  # $78 at 05:CF08
+func Entry05_CF22 CF22 entry_mx:1,0  # $78 at 05:CF21
+func Entry05_CF3B CF3B entry_mx:1,0  # $78 at 05:CF3A
+func Entry05_CF54 CF54 entry_mx:1,0  # $78 at 05:CF53
+func Entry05_CF6D CF6D entry_mx:1,0  # $78 at 05:CF6C
+func Entry05_CF7F CF7F entry_mx:1,0  # $78 at 05:CF7E
+func Entry05_CF91 CF91 entry_mx:1,0  # $78 at 05:CF90
+func Entry05_CFA3 CFA3 entry_mx:1,0  # $78 at 05:CFA2
+func Entry05_D151 D151 entry_mx:1,0  # $78 at 05:D150
+func Entry05_D166 D166 entry_mx:1,0  # $78 at 05:D165
+func Entry05_D175 D175 entry_mx:1,0  # $78 at 05:D174
+func Entry05_D18C D18C entry_mx:1,0  # $78 at 05:D18B
+func Entry05_D87F D87F entry_mx:1,0  # $78 at 05:D87E
+func Entry05_D8B9 D8B9 entry_mx:1,0  # $78 at 05:D8B8
+func Entry05_D8DF D8DF entry_mx:1,0  # $78 at 05:D8DE
+func Entry05_D8FB D8FB entry_mx:1,0  # $78 at 05:D8FA
+func Entry05_D92A D92A entry_mx:1,0  # $78 at 05:D929
+func Entry05_D946 D946 entry_mx:1,0  # $78 at 05:D945
+func Entry05_D975 D975 entry_mx:1,0  # $78 at 05:D974
+func Entry05_D995 D995 entry_mx:1,0  # $78 at 05:D994
+func Entry05_DA0B DA0B entry_mx:1,0  # $78 at 05:DA0A
+func Entry05_DA3C DA3C entry_mx:1,0  # $78 at 05:DA3B
+func Entry05_DA7B DA7B entry_mx:1,0  # $78 at 05:DA7A
+func Entry05_DA9B DA9B entry_mx:1,0  # $78 at 05:DA9A
+func Entry05_DACA DACA entry_mx:1,0  # $78 at 05:DAC9
+func Entry05_DAEA DAEA entry_mx:1,0  # $78 at 05:DAE9
+func Entry05_DB19 DB19 entry_mx:1,0  # $78 at 05:DB18
+func Entry05_DB39 DB39 entry_mx:1,0  # $78 at 05:DB38
+func Entry05_DB90 DB90 entry_mx:1,0  # $78 at 05:DB8F
+func Entry05_DBB8 DBB8 entry_mx:1,0  # $78 at 05:DBB7
+func Entry05_DBF0 DBF0 entry_mx:1,0  # $78 at 05:DBEF
+func Entry05_DC18 DC18 entry_mx:1,0  # $78 at 05:DC17
+func Entry05_DC38 DC38 entry_mx:1,0  # $78 at 05:DC37
+func Entry05_DC67 DC67 entry_mx:1,0  # $78 at 05:DC66
+func Entry05_DC87 DC87 entry_mx:1,0  # $78 at 05:DC86
+func Entry05_DCB6 DCB6 entry_mx:1,0  # $78 at 05:DCB5
+func Entry05_DCD6 DCD6 entry_mx:1,0  # $78 at 05:DCD5
+func Entry05_DD35 DD35 entry_mx:1,0  # $78 at 05:DD34
+func Entry05_DD5D DD5D entry_mx:1,0  # $78 at 05:DD5C
+func Entry05_DD95 DD95 entry_mx:1,0  # $78 at 05:DD94
+func Entry05_DDBD DDBD entry_mx:1,0  # $78 at 05:DDBC
+func Entry05_DDDD DDDD entry_mx:1,0  # $78 at 05:DDDC
+func Entry05_DE0C DE0C entry_mx:1,0  # $78 at 05:DE0B
+func Entry05_DE2C DE2C entry_mx:1,0  # $78 at 05:DE2B
+func Entry05_DE5B DE5B entry_mx:1,0  # $78 at 05:DE5A
+func Entry05_DE7B DE7B entry_mx:1,0  # $78 at 05:DE7A
+func Entry05_DED0 DED0 entry_mx:1,0  # $78 at 05:DECF
+func Entry05_DEE7 DEE7 entry_mx:1,0  # $78 at 05:DEE6
+func Entry05_DF2C DF2C entry_mx:1,0  # $78 at 05:DF2B
+func Entry05_DF4B DF4B entry_mx:1,0  # $78 at 05:DF4A
+func Entry05_DF61 DF61 entry_mx:1,0  # $78 at 05:DF60
+func Entry05_DF9A DF9A entry_mx:1,0  # $78 at 05:DF99
+func Entry05_DFB0 DFB0 entry_mx:1,0  # $78 at 05:DFAF
+func Entry05_DFE9 DFE9 entry_mx:1,0  # $78 at 05:DFE8
+func Entry05_DFFF DFFF entry_mx:1,0  # $78 at 05:DFFE
+func Entry05_E05D E05D entry_mx:1,0  # $78 at 05:E05C
+func Entry05_E074 E074 entry_mx:1,0  # $78 at 05:E073
+func Entry05_E0AE E0AE entry_mx:1,0  # $78 at 05:E0AD
+func Entry05_E0D4 E0D4 entry_mx:1,0  # $78 at 05:E0D3
+func Entry05_E0EA E0EA entry_mx:1,0  # $78 at 05:E0E9
+func Entry05_E11F E11F entry_mx:1,0  # $78 at 05:E11E
+func Entry05_E135 E135 entry_mx:1,0  # $78 at 05:E134
+func Entry05_E16A E16A entry_mx:1,0  # $78 at 05:E169
+func Entry05_E180 E180 entry_mx:1,0  # $78 at 05:E17F
+func Entry05_E1D4 E1D4 entry_mx:1,0  # $78 at 05:E1D3
+func Entry05_E459 E459 entry_mx:1,0  # $78 at 05:E458
+func Entry05_E47A E47A entry_mx:1,0  # $78 at 05:E479
+func Entry05_E639 E639 entry_mx:1,0  # $78 at 05:E638
+func Entry05_E64E E64E entry_mx:1,0  # $78 at 05:E64D
+func Entry05_E65D E65D entry_mx:1,0  # $78 at 05:E65C
+func Entry05_E674 E674 entry_mx:1,0  # $78 at 05:E673
+func Entry05_E685 E685 entry_mx:1,0  # $78 at 05:E684
+func Entry05_E870 E870 entry_mx:1,0  # $78 at 05:E86F
+func Entry05_EE26 EE26 entry_mx:1,0  # $78 at 05:EE25
+func Entry05_EE3B EE3B entry_mx:1,0  # $78 at 05:EE3A
+func Entry05_EE4A EE4A entry_mx:1,0  # $78 at 05:EE49
+func Entry05_EE61 EE61 entry_mx:1,0  # $78 at 05:EE60
+func Entry05_F1EA F1EA entry_mx:1,0  # $78 at 05:F1E9
+func Entry05_F646 F646 entry_mx:1,0  # $78 at 05:F645
+func Entry05_F65B F65B entry_mx:1,0  # $78 at 05:F65A
+func Entry05_F66A F66A entry_mx:1,0  # $78 at 05:F669
+func Entry05_F681 F681 entry_mx:1,0  # $78 at 05:F680
+
+## bank06.cfg (65 funcs)
+# Spawn table at $1F:D17C (stride six) dispatched by the RTL at $1F:D146.
+func Entry06_A937 A937 entry_mx:1,0  # selector $02
+func Entry06_AA41 AA41 entry_mx:1,0  # selector $36
+func Entry06_AAC4 AAC4 entry_mx:1,0  # selector $32
+func Entry06_AB47 AB47 entry_mx:1,0  # selector $34
+func Entry06_ABCA ABCA entry_mx:1,0  # selector $2E
+func Entry06_AC4D AC4D entry_mx:1,0  # selector $30
+func Entry06_ADD6 ADD6 entry_mx:1,0  # selector $28
+func Entry06_AFE3 AFE3 entry_mx:1,0  # selector $08
+func Entry06_B05D B05D entry_mx:1,0  # selector $14
+func Entry06_B184 B184 entry_mx:1,0  # selector $1C
+func Entry06_B1F6 B1F6 entry_mx:1,0  # selector $3A
+func Entry06_B21B B21B entry_mx:1,0  # selector $3C
+func Entry06_B240 B240 entry_mx:1,0  # selector $16
+func Entry06_B2B2 B2B2 entry_mx:1,0  # selector $18
+func Entry06_B324 B324 entry_mx:1,0  # selector $1A
+func Entry06_B399 B399 entry_mx:1,0  # selector $10
+func Entry06_B40B B40B entry_mx:1,0  # selector $20
+func Entry06_B47D B47D entry_mx:1,0  # selector $1E
+func Entry06_B4E7 B4E7 entry_mx:1,0  # selector $2C
+
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry06_85D9 85D9 entry_mx:1,0  # selector $C0
+func Entry06_85F9 85F9 entry_mx:1,0  # selector $D1
+func Entry06_862D 862D entry_mx:1,0  # selector $88
+func Entry06_8738 8738 entry_mx:1,0  # selector $DC
+func Entry06_A4EE A4EE entry_mx:1,0  # selector $E0
+func Entry06_BE05 BE05 entry_mx:1,0  # selector $12
+func Entry06_BE53 BE53 entry_mx:1,0  # selector $13
+func Entry06_BEA1 BEA1 entry_mx:1,0  # selector $14
+func Entry06_BF90 BF90 entry_mx:1,0  # selector $0F
+func Entry06_BFDF BFDF entry_mx:1,0  # selector $10
+func Entry06_C02E C02E entry_mx:1,0  # selector $11
+func Entry06_C196 C196 entry_mx:1,0  # selector $18
+func Entry06_C1FA C1FA entry_mx:1,0  # selector $19
+func Entry06_C25E C25E entry_mx:1,0  # selector $1A
+func Entry06_C2BE C2BE entry_mx:1,0  # selector $15
+func Entry06_C2C8 C2C8 entry_mx:1,0  # selector $2A
+func Entry06_C30E C30E entry_mx:1,0  # selector $16
+func Entry06_C318 C318 entry_mx:1,0  # selector $2B
+func Entry06_C35E C35E entry_mx:1,0  # selector $17
+func Entry06_C368 C368 entry_mx:1,0  # selector $2C
+func Entry06_C4CE C4CE entry_mx:1,0  # selector $1B
+func Entry06_C52D C52D entry_mx:1,0  # selector $1C
+func Entry06_C58C C58C entry_mx:1,0  # selector $1D
+func Entry06_C70A C70A entry_mx:1,0  # selector $1E
+func Entry06_C75D C75D entry_mx:1,0  # selector $1F
+func Entry06_C7B0 C7B0 entry_mx:1,0  # selector $20
+func Entry06_C920 C920 entry_mx:1,0  # selector $24
+func Entry06_C9F3 C9F3 entry_mx:1,0  # selector $25
+func Entry06_CAC6 CAC6 entry_mx:1,0  # selector $26
+func Entry06_CC0B CC0B entry_mx:1,0  # selector $21
+func Entry06_CC5E CC5E entry_mx:1,0  # selector $22
+func Entry06_CCB1 CCB1 entry_mx:1,0  # selector $23
+func Entry06_CE18 CE18 entry_mx:1,0  # selector $27
+func Entry06_CE75 CE75 entry_mx:1,0  # selector $28
+func Entry06_CED2 CED2 entry_mx:1,0  # selector $29
+func Entry06_D2A5 D2A5 entry_mx:1,0  # selector $D8
+func Entry06_D30B D30B entry_mx:1,0  # selector $D9
+func Entry06_D470 D470 entry_mx:1,0  # selector $DA
+func Entry06_D7C0 D7C0 entry_mx:1,0  # selector $DB
+func Entry06_D9C9 D9C9 entry_mx:1,0  # selector $DF
+func Entry06_DB45 DB45 entry_mx:1,0  # selector $DD
+func Entry06_DD51 DD51 entry_mx:1,0  # selector $DE
+func Entry06_E831 E831 entry_mx:1,0  # selector $EC
+func Entry06_F96F F96F entry_mx:1,0  # selector $BE
+
+# Level-script calls: $2C predicates and $7A stacked calls (address + 1).
+func Entry06_8BA1 8BA1 entry_mx:1,0  # $2C at 0D:E6D8
+func Entry06_8BD1 8BD1 entry_mx:1,0  # $2C at 0D:ABFE (+1 more)
+
+## bank07.cfg (11 funcs)
+# $07:FB44 is the operand of ORA #$80 at $07:FB43. Only a 16-bit
+# accumulator misdecode of the JML target $07:FB35 starts an instruction
+# there (after BRK #$09); stop it instead of tracing the stray loop.
+data_region 07 FB44 FB45
+
+# Literal callback stores here (for example $07:D7C3) feed $1F:D32F.
+auto_rtl_fields
+
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry07_8507 8507 entry_mx:1,0  # selector $D2
+func Entry07_8530 8530 entry_mx:1,0  # selector $D3
+func Entry07_919C 919C entry_mx:1,0  # selector $53
+func Entry07_9815 9815 entry_mx:1,0  # selector $51
+func Entry07_99C3 99C3 entry_mx:1,0  # selector $52
+func Entry07_9B0F 9B0F entry_mx:1,0  # selector $54
+func Entry07_AAD1 AAD1 entry_mx:1,0  # selector $72
+func Entry07_B848 B848 entry_mx:1,0  # selector $75
+func Entry07_CF7C CF7C entry_mx:1,0  # selector $62
+func Entry07_DEB1 DEB1 entry_mx:1,0  # selector $D7
+
+# Callbacks named inline by level-script commands $86 and $0A.
+func Entry07_B699 B699 entry_mx:1,0  # $86 at 1F:ECC6
+
+## bank08.cfg (46 funcs)
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry08_816E 816E entry_mx:1,0  # selector $44
+func Entry08_8BBE 8BBE entry_mx:1,0  # selector $6B
+func Entry08_9B15 9B15 entry_mx:1,0  # selector $55
+func Entry08_9CC1 9CC1 entry_mx:1,0  # selector $56
+func Entry08_9E1F 9E1F entry_mx:1,0  # selector $46
+func Entry08_A035 A035 entry_mx:1,0  # selector $47
+func Entry08_A258 A258 entry_mx:1,0  # selector $6F
+func Entry08_A299 A299 entry_mx:1,0  # selector $6E
+func Entry08_A386 A386 entry_mx:1,0  # selector $45
+func Entry08_A5EA A5EA entry_mx:1,0  # selector $6C
+func Entry08_A6DB A6DB entry_mx:1,0  # selector $6D
+func Entry08_A8F8 A8F8 entry_mx:1,0  # selector $70
+func Entry08_AB37 AB37 entry_mx:1,0  # selector $71
+func Entry08_AE0F AE0F entry_mx:1,0  # selector $7C
+func Entry08_B69F B69F entry_mx:1,0  # selector $32
+func Entry08_B7C1 B7C1 entry_mx:1,0  # selector $35
+func Entry08_B93F B93F entry_mx:1,0  # selector $3F
+func Entry08_BE2C BE2C entry_mx:1,0  # selector $30
+func Entry08_BF70 BF70 entry_mx:1,0  # selector $31
+func Entry08_C0E9 C0E9 entry_mx:1,0  # selector $3B
+func Entry08_C2AD C2AD entry_mx:1,0  # selector $36
+func Entry08_C777 C777 entry_mx:1,0  # selector $4F
+func Entry08_C858 C858 entry_mx:1,0  # selector $50
+func Entry08_CAD1 CAD1 entry_mx:1,0  # selector $33
+func Entry08_CB12 CB12 entry_mx:1,0  # selector $3C
+func Entry08_CCDB CCDB entry_mx:1,0  # selector $3D
+func Entry08_CFE8 CFE8 entry_mx:1,0  # selector $37
+func Entry08_D075 D075 entry_mx:1,0  # selector $49
+func Entry08_D249 D249 entry_mx:1,0  # selector $57
+func Entry08_D5F0 D5F0 entry_mx:1,0  # selector $AF
+func Entry08_D85A D85A entry_mx:1,0  # selector $59
+func Entry08_DB39 DB39 entry_mx:1,0  # selector $5A
+func Entry08_DDEC DDEC entry_mx:1,0  # selector $B0
+func Entry08_E32A E32A entry_mx:1,0  # selector $40
+func Entry08_E602 E602 entry_mx:1,0  # selector $43
+func Entry08_E8AE E8AE entry_mx:1,0  # selector $2E
+func Entry08_EACC EACC entry_mx:1,0  # selector $41
+func Entry08_EBB2 EBB2 entry_mx:1,0  # selector $42
+func Entry08_F145 F145 entry_mx:1,0  # selector $0C
+func Entry08_F18B F18B entry_mx:1,0  # selector $04
+func Entry08_F193 F193 entry_mx:1,0  # selector $05
+func Entry08_F19B F19B entry_mx:1,0  # selector $06
+func Entry08_F1A3 F1A3 entry_mx:1,0  # selector $07
+func Entry08_F1F7 F1F7 entry_mx:1,0  # selector $E6
+func Entry08_F200 F200 entry_mx:1,0  # selector $0E
+func Entry08_F206 F206 entry_mx:1,0  # selector $0D
+
+## bank09.cfg (38 funcs)
+# Literal callback stores that auto_rtl_fields does not pair: the bank
+# byte sits on another path, or the store uses absolute,Y.
+func Entry09_94B2 94B2 entry_mx:1,0  # $1FEF slot at $09:94B7
+func Entry09_959F 959F entry_mx:1,0  # $1FEF slot at $09:95AA
+func Entry09_9631 9631 entry_mx:1,0  # $1FEF slot at $09:9636
+func Entry09_B952 B952 entry_mx:1,0  # P at $04:FBBF
+func Entry09_EB21 EB21 entry_mx:1,0  # A at $09:E925
+func Entry09_EB32 EB32 entry_mx:1,0  # B at $09:E91F
+func Entry09_EFC6 EFC6 entry_mx:1,0  # P at $00:F8B9
+
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry09_867D 867D entry_mx:1,0  # selector $4D
+func Entry09_8BBF 8BBF entry_mx:1,0  # selector $4A
+func Entry09_8C28 8C28 entry_mx:1,0  # selector $4B
+func Entry09_8C31 8C31 entry_mx:1,0  # selector $4C
+func Entry09_8FE0 8FE0 entry_mx:1,0  # selector $2F
+func Entry09_9058 9058 entry_mx:1,0  # selector $3E
+func Entry09_913D 913D entry_mx:1,0  # selector $E2
+func Entry09_9291 9291 entry_mx:1,0  # selector $34
+func Entry09_944E 944E entry_mx:1,0  # selector $C5
+func Entry09_9460 9460 entry_mx:1,0  # selector $C4
+func Entry09_9527 9527 entry_mx:1,0  # selector $CD
+func Entry09_952F 952F entry_mx:1,0  # selector $CC
+func Entry09_95EE 95EE entry_mx:1,0  # selector $CB
+func Entry09_A506 A506 entry_mx:1,0  # selector $39
+func Entry09_AD10 AD10 entry_mx:1,0  # selector $38
+func Entry09_AD28 AD28 entry_mx:1,0  # selector $3A
+func Entry09_ADD4 ADD4 entry_mx:1,0  # selector $74
+func Entry09_BC17 BC17 entry_mx:1,0  # selector $76
+func Entry09_C006 C006 entry_mx:1,0  # selector $78
+func Entry09_C019 C019 entry_mx:1,0  # selector $77
+func Entry09_C717 C717 entry_mx:1,0  # selector $7B
+func Entry09_D236 D236 entry_mx:1,0  # selector $7A
+func Entry09_DBDF DBDF entry_mx:1,0  # selector $7D
+func Entry09_F1E2 F1E2 entry_mx:1,0  # selector $90
+func Entry09_F1EE F1EE entry_mx:1,0  # selector $91
+func Entry09_F1FA F1FA entry_mx:1,0  # selector $93
+func Entry09_F206 F206 entry_mx:1,0  # selector $92
+func Entry09_F212 F212 entry_mx:1,0  # selector $95
+func Entry09_F21A F21A entry_mx:1,0  # selector $94
+
+# Callbacks named inline by level-script commands $86 and $0A.
+func Entry09_8DEE 8DEE entry_mx:1,0  # $86 at 0D:A1A7 (+7 more)
+func Entry09_F41E F41E entry_mx:1,0  # $86 at 0D:ADA1
+
+## bank0a.cfg (79 funcs)
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry0A_8035 8035 entry_mx:1,0  # selector $63
+func Entry0A_8489 8489 entry_mx:1,0  # selector $65
+func Entry0A_8631 8631 entry_mx:1,0  # selector $8A
+func Entry0A_87AA 87AA entry_mx:1,0  # selector $B6
+func Entry0A_87C4 87C4 entry_mx:1,0  # selector $B4
+func Entry0A_881B 881B entry_mx:1,0  # selector $89
+func Entry0A_88AC 88AC entry_mx:1,0  # selector $B5
+func Entry0A_8972 8972 entry_mx:1,0  # selector $B7
+func Entry0A_8A84 8A84 entry_mx:1,0  # selector $B8
+func Entry0A_8AD4 8AD4 entry_mx:1,0  # selector $B9
+func Entry0A_8CFC 8CFC entry_mx:1,0  # selector $BA
+func Entry0A_8F35 8F35 entry_mx:1,0  # selector $BB
+func Entry0A_9029 9029 entry_mx:1,0  # selector $BC
+func Entry0A_90E9 90E9 entry_mx:1,0  # selector $BD
+func Entry0A_9211 9211 entry_mx:1,0  # selector $F3
+func Entry0A_9216 9216 entry_mx:1,0  # selector $F4
+func Entry0A_921B 921B entry_mx:1,0  # selector $F5
+func Entry0A_9F67 9F67 entry_mx:1,0  # selector $7F
+func Entry0A_A197 A197 entry_mx:1,0  # selector $80
+func Entry0A_A4EF A4EF entry_mx:1,0  # selector $81
+func Entry0A_AF28 AF28 entry_mx:1,0  # selector $82
+func Entry0A_B01C B01C entry_mx:1,0  # selector $83
+func Entry0A_B322 B322 entry_mx:1,0  # selector $84
+func Entry0A_B36A B36A entry_mx:1,0  # selector $9B
+func Entry0A_B528 B528 entry_mx:1,0  # selector $85
+func Entry0A_B61B B61B entry_mx:1,0  # selector $86
+func Entry0A_B6BA B6BA entry_mx:1,0  # selector $87
+func Entry0A_B73F B73F entry_mx:1,0  # selector $98
+func Entry0A_B745 B745 entry_mx:1,0  # selector $99
+func Entry0A_BB3D BB3D entry_mx:1,0  # selector $A3
+func Entry0A_BBAF BBAF entry_mx:1,0  # selector $A2
+func Entry0A_BC18 BC18 entry_mx:1,0  # selector $9A
+func Entry0A_BF6B BF6B entry_mx:1,0  # selector $9D
+func Entry0A_BF71 BF71 entry_mx:1,0  # selector $9E
+func Entry0A_C269 C269 entry_mx:1,0  # selector $9F
+func Entry0A_C377 C377 entry_mx:1,0  # selector $A0
+func Entry0A_C6B5 C6B5 entry_mx:1,0  # selector $A1
+func Entry0A_CC2B CC2B entry_mx:1,0  # selector $48
+func Entry0A_CC72 CC72 entry_mx:1,0  # selector $A4
+func Entry0A_CF55 CF55 entry_mx:1,0  # selector $A5
+func Entry0A_CF99 CF99 entry_mx:1,0  # selector $A6
+func Entry0A_CFF1 CFF1 entry_mx:1,0  # selector $A7
+func Entry0A_D1A7 D1A7 entry_mx:1,0  # selector $A8
+func Entry0A_D26F D26F entry_mx:1,0  # selector $A9
+func Entry0A_D435 D435 entry_mx:1,0  # selector $AA
+func Entry0A_D469 D469 entry_mx:1,0  # selector $AB
+func Entry0A_D4EE D4EE entry_mx:1,0  # selector $AC
+func Entry0A_D585 D585 entry_mx:1,0  # selector $AD
+func Entry0A_D60F D60F entry_mx:1,0  # selector $B2
+func Entry0A_D615 D615 entry_mx:1,0  # selector $B1
+func Entry0A_D725 D725 entry_mx:1,0  # selector $B3
+func Entry0A_D789 D789 entry_mx:1,0  # selector $BF
+func Entry0A_DAE4 DAE4 entry_mx:1,0  # selector $C1
+func Entry0A_DD26 DD26 entry_mx:1,0  # selector $C2
+func Entry0A_DE24 DE24 entry_mx:1,0  # selector $C3
+func Entry0A_E0A8 E0A8 entry_mx:1,0  # selector $C6
+func Entry0A_E14F E14F entry_mx:1,0  # selector $C7
+func Entry0A_E251 E251 entry_mx:1,0  # selector $C8
+func Entry0A_E3AD E3AD entry_mx:1,0  # selector $C9
+func Entry0A_E496 E496 entry_mx:1,0  # selector $CA
+func Entry0A_E5D3 E5D3 entry_mx:1,0  # selector $D5
+func Entry0A_E613 E613 entry_mx:1,0  # selector $D6
+func Entry0A_E69D E69D entry_mx:1,0  # selector $CE
+func Entry0A_EA06 EA06 entry_mx:1,0  # selector $D0
+func Entry0A_EEFC EEFC entry_mx:1,0  # selector $E3
+func Entry0A_F10A F10A entry_mx:1,0  # selector $E7
+func Entry0A_F19B F19B entry_mx:1,0  # selector $E8
+func Entry0A_F253 F253 entry_mx:1,0  # selector $EB
+
+# Callbacks named inline by level-script commands $86 and $0A.
+func Entry0A_938E 938E entry_mx:1,0  # $86 at 0D:CAD5
+func Entry0A_9493 9493 entry_mx:1,0  # $86 at 0D:CAE3
+func Entry0A_951B 951B entry_mx:1,0  # $86 at 0D:CAF1
+func Entry0A_95A3 95A3 entry_mx:1,0  # $86 at 0D:CAFF
+func Entry0A_962B 962B entry_mx:1,0  # $86 at 0D:CB0D
+func Entry0A_96B3 96B3 entry_mx:1,0  # $86 at 0D:CB1B
+func Entry0A_E835 E835 entry_mx:1,0  # $86 at 0D:8E52
+func Entry0A_F2D1 F2D1 entry_mx:1,0  # $86 at 05:86B9 (+4 more)
+func Entry0A_F67C F67C entry_mx:1,0  # $86 at 0D:D6C7 (+7 more)
+func Entry0A_F6F3 F6F3 entry_mx:1,0  # $86 at 0D:C8BB (+2 more)
+
+# Level-script calls: $2C predicates and $7A stacked calls (address + 1).
+func Entry0A_9821 9821 entry_mx:1,0  # $2C at 0D:CB29
+
+## bank0b.cfg (1 funcs)
+# Object directory at $00:A83D (address, bank, parameter; selectors
+# $00-$F5, $F6 is null). Level-script commands $00, $26, $70, $74 and $76
+# copy the selected entry into the primary callback.
+func Entry0B_EBB3 EBB3 entry_mx:1,0  # selector $73
+
+## bank0d.cfg (139 funcs)
+# Level-script inline code after command $78; it returns the next
+# stream index in X.
+func Entry0D_9064 9064 entry_mx:1,0  # $78 at 0D:9063
+func Entry0D_9FAC 9FAC entry_mx:1,0  # $78 at 0D:9FAB
+func Entry0D_A3C7 A3C7 entry_mx:1,0  # $78 at 0D:A3C6
+func Entry0D_A61C A61C entry_mx:1,0  # $78 at 0D:A61B
+func Entry0D_A782 A782 entry_mx:1,0  # $78 at 0D:A781
+func Entry0D_A797 A797 entry_mx:1,0  # $78 at 0D:A796
+func Entry0D_A7A6 A7A6 entry_mx:1,0  # $78 at 0D:A7A5
+func Entry0D_A7BD A7BD entry_mx:1,0  # $78 at 0D:A7BC
+func Entry0D_B3B5 B3B5 entry_mx:1,0  # $78 at 0D:B3B4
+func Entry0D_B4AE B4AE entry_mx:1,0  # $78 at 0D:B4AD
+func Entry0D_B4BD B4BD entry_mx:1,0  # $78 at 0D:B4BC
+func Entry0D_B4CF B4CF entry_mx:1,0  # $78 at 0D:B4CE
+func Entry0D_B4F6 B4F6 entry_mx:1,0  # $78 at 0D:B4F5
+func Entry0D_BB2C BB2C entry_mx:1,0  # $78 at 0D:BB2B
+func Entry0D_BB41 BB41 entry_mx:1,0  # $78 at 0D:BB40
+func Entry0D_BB50 BB50 entry_mx:1,0  # $78 at 0D:BB4F
+func Entry0D_BB67 BB67 entry_mx:1,0  # $78 at 0D:BB66
+func Entry0D_BB7E BB7E entry_mx:1,0  # $78 at 0D:BB7D
+func Entry0D_BC81 BC81 entry_mx:1,0  # $78 at 0D:BC80
+func Entry0D_BD1A BD1A entry_mx:1,0  # $78 at 0D:BD19
+func Entry0D_BD2C BD2C entry_mx:1,0  # $78 at 0D:BD2B
+func Entry0D_BD3E BD3E entry_mx:1,0  # $78 at 0D:BD3D
+func Entry0D_BD50 BD50 entry_mx:1,0  # $78 at 0D:BD4F
+func Entry0D_BD62 BD62 entry_mx:1,0  # $78 at 0D:BD61
+func Entry0D_BD74 BD74 entry_mx:1,0  # $78 at 0D:BD73
+func Entry0D_BD86 BD86 entry_mx:1,0  # $78 at 0D:BD85
+func Entry0D_BD98 BD98 entry_mx:1,0  # $78 at 0D:BD97
+func Entry0D_BDC0 BDC0 entry_mx:1,0  # $78 at 0D:BDBF
+func Entry0D_BDD2 BDD2 entry_mx:1,0  # $78 at 0D:BDD1
+func Entry0D_BDE4 BDE4 entry_mx:1,0  # $78 at 0D:BDE3
+func Entry0D_BDF6 BDF6 entry_mx:1,0  # $78 at 0D:BDF5
+func Entry0D_BE08 BE08 entry_mx:1,0  # $78 at 0D:BE07
+func Entry0D_BE1A BE1A entry_mx:1,0  # $78 at 0D:BE19
+func Entry0D_BE2C BE2C entry_mx:1,0  # $78 at 0D:BE2B
+func Entry0D_BE3E BE3E entry_mx:1,0  # $78 at 0D:BE3D
+func Entry0D_BE50 BE50 entry_mx:1,0  # $78 at 0D:BE4F
+func Entry0D_BE62 BE62 entry_mx:1,0  # $78 at 0D:BE61
+func Entry0D_BE7B BE7B entry_mx:1,0  # $78 at 0D:BE7A
+func Entry0D_BE94 BE94 entry_mx:1,0  # $78 at 0D:BE93
+func Entry0D_BEAD BEAD entry_mx:1,0  # $78 at 0D:BEAC
+func Entry0D_BEC6 BEC6 entry_mx:1,0  # $78 at 0D:BEC5
+func Entry0D_BEDF BEDF entry_mx:1,0  # $78 at 0D:BEDE
+func Entry0D_BEFF BEFF entry_mx:1,0  # $78 at 0D:BEFE
+func Entry0D_BF18 BF18 entry_mx:1,0  # $78 at 0D:BF17
+func Entry0D_C785 C785 entry_mx:1,0  # $78 at 0D:C784
+func Entry0D_C79A C79A entry_mx:1,0  # $78 at 0D:C799
+func Entry0D_C7A9 C7A9 entry_mx:1,0  # $78 at 0D:C7A8
+func Entry0D_C7C0 C7C0 entry_mx:1,0  # $78 at 0D:C7BF
+func Entry0D_C7F0 C7F0 entry_mx:1,0  # $78 at 0D:C7EF
+func Entry0D_C82C C82C entry_mx:1,0  # $78 at 0D:C82B
+func Entry0D_CA75 CA75 entry_mx:1,0  # $78 at 0D:CA74
+func Entry0D_CA8A CA8A entry_mx:1,0  # $78 at 0D:CA89
+func Entry0D_CA99 CA99 entry_mx:1,0  # $78 at 0D:CA98
+func Entry0D_CAB0 CAB0 entry_mx:1,0  # $78 at 0D:CAAF
+func Entry0D_CB3A CB3A entry_mx:1,0  # $78 at 0D:CB39
+func Entry0D_CB4E CB4E entry_mx:1,0  # $78 at 0D:CB4D
+func Entry0D_CC66 CC66 entry_mx:1,0  # $78 at 0D:CC65
+func Entry0D_CC78 CC78 entry_mx:1,0  # $78 at 0D:CC77
+func Entry0D_CCCA CCCA entry_mx:1,0  # $78 at 0D:CCC9
+func Entry0D_CDE2 CDE2 entry_mx:1,0  # $78 at 0D:CDE1
+func Entry0D_CDF4 CDF4 entry_mx:1,0  # $78 at 0D:CDF3
+func Entry0D_D2E3 D2E3 entry_mx:1,0  # $78 at 0D:D2E2
+func Entry0D_D2F2 D2F2 entry_mx:1,0  # $78 at 0D:D2F1
+func Entry0D_D304 D304 entry_mx:1,0  # $78 at 0D:D303
+func Entry0D_D4E8 D4E8 entry_mx:1,0  # $78 at 0D:D4E7
+func Entry0D_D564 D564 entry_mx:1,0  # $78 at 0D:D563
+func Entry0D_D590 D590 entry_mx:1,0  # $78 at 0D:D58F
+func Entry0D_D5C6 D5C6 entry_mx:1,0  # $78 at 0D:D5C5
+func Entry0D_D611 D611 entry_mx:1,0  # $78 at 0D:D610
+func Entry0D_D623 D623 entry_mx:1,0  # $78 at 0D:D622
+func Entry0D_D65A D65A entry_mx:1,0  # $78 at 0D:D659
+func Entry0D_D66C D66C entry_mx:1,0  # $78 at 0D:D66B
+func Entry0D_D760 D760 entry_mx:1,0  # $78 at 0D:D75F
+func Entry0D_D828 D828 entry_mx:1,0  # $78 at 0D:D827
+func Entry0D_D8FF D8FF entry_mx:1,0  # $78 at 0D:D8FE
+func Entry0D_D956 D956 entry_mx:1,0  # $78 at 0D:D955
+func Entry0D_D9F1 D9F1 entry_mx:1,0  # $78 at 0D:D9F0
+func Entry0D_DA03 DA03 entry_mx:1,0  # $78 at 0D:DA02
+func Entry0D_DA3B DA3B entry_mx:1,0  # $78 at 0D:DA3A
+func Entry0D_DA4A DA4A entry_mx:1,0  # $78 at 0D:DA49
+func Entry0D_DA5F DA5F entry_mx:1,0  # $78 at 0D:DA5E
+func Entry0D_DA70 DA70 entry_mx:1,0  # $78 at 0D:DA6F
+func Entry0D_DA82 DA82 entry_mx:1,0  # $78 at 0D:DA81
+func Entry0D_DAD3 DAD3 entry_mx:1,0  # $78 at 0D:DAD2
+func Entry0D_DAE5 DAE5 entry_mx:1,0  # $78 at 0D:DAE4
+func Entry0D_DB0A DB0A entry_mx:1,0  # $78 at 0D:DB09
+func Entry0D_DB41 DB41 entry_mx:1,0  # $78 at 0D:DB40
+func Entry0D_DB5F DB5F entry_mx:1,0  # $78 at 0D:DB5E
+func Entry0D_DB7D DB7D entry_mx:1,0  # $78 at 0D:DB7C
+func Entry0D_DBA9 DBA9 entry_mx:1,0  # $78 at 0D:DBA8
+func Entry0D_DBD4 DBD4 entry_mx:1,0  # $78 at 0D:DBD3
+func Entry0D_DC01 DC01 entry_mx:1,0  # $78 at 0D:DC00
+func Entry0D_DC32 DC32 entry_mx:1,0  # $78 at 0D:DC31
+func Entry0D_DEAE DEAE entry_mx:1,0  # $78 at 0D:DEAD
+func Entry0D_DF09 DF09 entry_mx:1,0  # $78 at 0D:DF08
+func Entry0D_DF24 DF24 entry_mx:1,0  # $78 at 0D:DF23
+func Entry0D_DF8C DF8C entry_mx:1,0  # $78 at 0D:DF8B
+func Entry0D_DFE7 DFE7 entry_mx:1,0  # $78 at 0D:DFE6
+func Entry0D_E006 E006 entry_mx:1,0  # $78 at 0D:E005
+func Entry0D_E03C E03C entry_mx:1,0  # $78 at 0D:E03B
+func Entry0D_E054 E054 entry_mx:1,0  # $78 at 0D:E053
+func Entry0D_E063 E063 entry_mx:1,0  # $78 at 0D:E062
+func Entry0D_E075 E075 entry_mx:1,0  # $78 at 0D:E074
+func Entry0D_E339 E339 entry_mx:1,0  # $78 at 0D:E338
+func Entry0D_E37B E37B entry_mx:1,0  # $78 at 0D:E37A
+func Entry0D_E38D E38D entry_mx:1,0  # $78 at 0D:E38C
+func Entry0D_E4B7 E4B7 entry_mx:1,0  # $78 at 0D:E4B6
+func Entry0D_E4C9 E4C9 entry_mx:1,0  # $78 at 0D:E4C8
+func Entry0D_E4DB E4DB entry_mx:1,0  # $78 at 0D:E4DA
+func Entry0D_E558 E558 entry_mx:1,0  # $78 at 0D:E557
+func Entry0D_E5B3 E5B3 entry_mx:1,0  # $78 at 0D:E5B2
+func Entry0D_E63A E63A entry_mx:1,0  # $78 at 0D:E639
+func Entry0D_E6E3 E6E3 entry_mx:1,0  # $78 at 0D:E6E2
+func Entry0D_E6F2 E6F2 entry_mx:1,0  # $78 at 0D:E6F1
+func Entry0D_E704 E704 entry_mx:1,0  # $78 at 0D:E703
+func Entry0D_E72B E72B entry_mx:1,0  # $78 at 0D:E72A
+func Entry0D_E77E E77E entry_mx:1,0  # $78 at 0D:E77D
+func Entry0D_E81B E81B entry_mx:1,0  # $78 at 0D:E81A
+func Entry0D_E83A E83A entry_mx:1,0  # $78 at 0D:E839
+func Entry0D_E870 E870 entry_mx:1,0  # $78 at 0D:E86F
+func Entry0D_E8A7 E8A7 entry_mx:1,0  # $78 at 0D:E8A6
+func Entry0D_E8E7 E8E7 entry_mx:1,0  # $78 at 0D:E8E6
+func Entry0D_E90D E90D entry_mx:1,0  # $78 at 0D:E90C
+func Entry0D_E92D E92D entry_mx:1,0  # $78 at 0D:E92C
+func Entry0D_E95C E95C entry_mx:1,0  # $78 at 0D:E95B
+func Entry0D_E978 E978 entry_mx:1,0  # $78 at 0D:E977
+func Entry0D_E9A7 E9A7 entry_mx:1,0  # $78 at 0D:E9A6
+func Entry0D_E9C7 E9C7 entry_mx:1,0  # $78 at 0D:E9C6
+func Entry0D_EA1D EA1D entry_mx:1,0  # $78 at 0D:EA1C
+func Entry0D_EA9F EA9F entry_mx:1,0  # $78 at 0D:EA9E
+func Entry0D_EAD9 EAD9 entry_mx:1,0  # $78 at 0D:EAD8
+func Entry0D_EB01 EB01 entry_mx:1,0  # $78 at 0D:EB00
+func Entry0D_EB21 EB21 entry_mx:1,0  # $78 at 0D:EB20
+func Entry0D_EB50 EB50 entry_mx:1,0  # $78 at 0D:EB4F
+func Entry0D_EB70 EB70 entry_mx:1,0  # $78 at 0D:EB6F
+func Entry0D_EB9F EB9F entry_mx:1,0  # $78 at 0D:EB9E
+func Entry0D_EBBF EBBF entry_mx:1,0  # $78 at 0D:EBBE
+func Entry0D_EC14 EC14 entry_mx:1,0  # $78 at 0D:EC13
+func Entry0D_EC29 EC29 entry_mx:1,0  # $78 at 0D:EC28
+
+## bank1f.cfg (1 funcs)
+# Level-script calls: $2C predicates and $7A stacked calls (address + 1).
+func Entry1F_D3FD D3FD entry_mx:1,0  # $7A at 0D:E724

@@ -1,0 +1,9 @@
+# Local inputs, suspend data and probe outputs
+*.sfc
+*.smc
+*.srm
+*.sav
+*.nds
+.DS_Store
+__pycache__/
+/build/
