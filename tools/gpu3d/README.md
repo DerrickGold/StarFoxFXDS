@@ -1,6 +1,6 @@
 # GPU3D prototype
 
-`make debug GPU3D=1` (off by default) replaces the Super FX shape renderer,
+`GPU3D=1` (enabled by default) replaces the Super FX shape renderer,
 launch PC `$01:AC1D`, with native code from power-on. The native renderer
 ([gpu3d.h](../../port/gpu3d.h)) walks the same object list, shape
 commands, matrices, visibility tests and colour tables as the GSU program,
@@ -106,7 +106,7 @@ two host routes: [scenes.awk](scenes.awk).
 
 ## Present on change
 
-`make debug GPU3D=1 PRESENT=1` (off by default) builds snesrecomp-nds
+`PRESENT=1` (enabled by default) builds snesrecomp-nds
 with `SNESDS_PRESENT_ON_CHANGE` (its PORTING.md, "Present on change").
 The game changes its picture once per 4-tick update, so most ticks show
 nothing new. A tick whose scanout shows the same registers, colours,
@@ -124,12 +124,34 @@ takes 14.98 s). With `COARSE=1` the host replays move: two of the 225
 window updates start one tick early or late, the phase order is the same,
 and the window keeps its 225 updates and both end ticks.
 
+## Gameplay timing
+
+The [Corneria timing run](../host/CORNERIA.md#timed-4-mib-comparison)
+uses the same eight Start presses and the same 225 updates in both builds.
+These measurements use the stock 4 MiB melonDS interpreter with timed
+ARM9 caches, JIT disabled and 17,000 display refreshes. The scored
+interval excludes startup, audio loading, menus and approach.
+
+| Configuration | Guest ticks | Flight time |
+| --- | --- | ---: |
+| Earlier build with the fast switches supplied manually | 4948–5846 | 15.861 s |
+| Gameplay defaults with compiler `952fe29` and DS runtime `f819ea8` | 4948–5846 | 15.823 s |
+| Original SNES reference | 6000–6900 | 14.975 s |
+
+The host logs matched each other byte for byte. Against the original,
+all 226 palette and page pair samples matched, and 203 of 225 update
+intervals matched. GPU3D draws the scene outside guest VRAM, so the full
+software reference check fails. Treat the table as timing evidence only.
+The two DS timings are within 0.3% of each other. The pinned build left
+4,444 bytes free in the final heap estimate. Its debug and release
+cartridges contained identical ARM9 and ARM7 programs.
+
 ## Tools
 
 Run from the game root with the build lock, after `make debug` (GPU3D=0
 for `dev.sh`), `sh tools/host/check.sh` and `sh tools/host/corneria.sh`.
-Both host scripts and `tools/cadence/flight.sh` detect a GPU3D build and
-skip the picture comparisons that no longer apply.
+The host scripts allow GPU3D to omit the scene from VRAM. The flight
+script still reports a failed full reference comparison as described above.
 
 | Command | Purpose |
 | --- | --- |

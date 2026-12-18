@@ -8,6 +8,7 @@ timing is inferred from the host results.
 
 ## Reproduce
 
+Build with `make debug PERFORMANCE=0` and run `sh tools/host/check.sh` first.
 Use the same StarFoxDS host objects and US Rev 2 reference CSV as in
 [the reference guide](../README.md). Run from StarFoxDS.
 

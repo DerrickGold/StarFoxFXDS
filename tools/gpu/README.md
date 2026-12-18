@@ -3,8 +3,8 @@
 The DS can draw the projected vertices cheaply, but the edges differ from the
 Super FX rasterizer. Quads made from the original horizontal runs reproduced
 the sampled color indices exactly with an 8×8 checker texture. They still need
-the game’s edge walker and much more ARM9 submission time. The normal cartridge
-continues to render through shared Super FX RAM.
+the game’s edge walker and much more ARM9 submission time. These probes use the software path. Set `PERFORMANCE=0` before adding
+individual experiment flags. The gameplay build uses the [3D renderer](../gpu3d/README.md).
 
 ## Corneria quality and speed tradeoffs
 

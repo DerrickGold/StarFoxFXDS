@@ -109,7 +109,7 @@ image `f8d8140f`, VRAM `e782984d` and CGRAM `acc0718e`.
 
 ## Compare the DS port to the original opening
 
-Run `make debug` and `sh tools/host/check.sh` from the StarFoxDS root.
+Run `make debug PERFORMANCE=0` and `sh tools/host/check.sh` from the StarFoxDS root for this historical comparison.
 Use the same build for the host log, the ARM9 ELF and the no-input
 [stock 4 MiB timed interpreter run](../../docs/CARTRIDGE.md#scheduling-and-guest-work).
 The runner needs `--guest-frame-pc` at `RtlRunFrame`, `--cache-counter` at
@@ -195,6 +195,9 @@ decoder and event logger stay outside the cartridge.
 
 ## Clocked replay
 
+This reference comparison uses software rendering. `PERFORMANCE=0` starts
+from the historical settings before selecting the clock and clipping options.
+
 Use the matching local runtime and timed interpreter. Generate the detailed
 `build/reference-video/boot.csv` and `build/reference-video/corneria.csv`
 as above. Run each check from the StarFoxDS root. The intro command
@@ -203,7 +206,7 @@ independent flight check even if the intro reports that known difference.
 
 ```sh
 mkdir -p build/measure
-SF_CLOCK_REPORT=build/measure/clocks.json make debug CLOCKS=1 CLIP_HEIGHT=1
+SF_CLOCK_REPORT=build/measure/clocks.json make debug PERFORMANCE=0 CLOCKS=1 CLIP_HEIGHT=1
 sh tools/cadence/boot.sh
 sh tools/host/check.sh
 sh tools/host/corneria.sh
@@ -225,8 +228,8 @@ Use `GSU_CYCLES=1` for closed loop components, `GSU_BRANCHES=1` for
 paired branches and `GSU_MASKS=1` for bit-mask drawing. The
 [region layout trial](../../docs/CARTRIDGE.md#region-layout-and-scanout-trial)
 also uses `GSU_LAYOUT=1` for finer grouping and guarded returns and
-`HDMA_STABLE=1` for stable scanline spans. These switches are independent
-and off by default.
+`HDMA_STABLE=1` for stable scanline spans. These switches are off in this reference configuration.
+See the [gameplay defaults](../../README.md#gameplay-defaults) for the normal build.
 The host uses the generated Super FX C from this build. To count
 actual transfers and cross-check the video, run these controls after
 the regular host checks.
@@ -564,7 +567,7 @@ starting another run. The boot test matters even after a successful link.
 
 ```sh
 mkdir -p build/measure
-SF_CLOCK_REPORT=build/measure/clocks.json make debug \
+SF_CLOCK_REPORT=build/measure/clocks.json make debug PERFORMANCE=0 \
     CLOCKS=1 CLOCK_LOOPS=1 CLOCK_WINDOWS=1 GSU_LAYOUT=1 GSU_MATH=1 \
     HDMA_STABLE=1 GSU_MASKS=1 GSU_BRANCHES=1 CLIP_HEIGHT=1 \
     GSU_CLUSTERS=1 GSU_EDGE_LOCALS=1

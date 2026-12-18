@@ -11,6 +11,10 @@ cartridge. Timing observations are from the [SNES reference run](../tools/cadenc
 The [ARM9 checks](../tools/reference/) exercise isolated GSU launches.
 No full-game DS speed is established.
 
+The historical commands in these notes predate the
+[gameplay defaults](../README.md#gameplay-defaults). When reproducing a
+measurement, add `PERFORMANCE=0` to Make and keep the explicitly listed flags.
+
 ## Identify the input
 
 | Field | Observed value |
@@ -2588,7 +2592,7 @@ inventory is used only to check the emitted registry.
 From the StarFoxDS root, the measured configuration is
 
 ```sh
-make debug JOBS=4 DISCOVERY=1 GUEST_OPT=O1 FIT=1 POLYGONS=1 FAST_BOOT=1 \
+make debug JOBS=4 PERFORMANCE=0 DISCOVERY=1 GUEST_OPT=O1 FIT=1 POLYGONS=1 FAST_BOOT=1 \
   CLOCKS=1 CLOCK_LOOPS=1 CLIP_HEIGHT=1 HDMA_STABLE=1 GSU_CLUSTERS=1 \
   GSU_EDGE_LOCALS=1 GSU_BRANCHES=1 GSU_MASKS=1 GSU_LAYOUT=1 GSU_MATH=1 \
   GPU3D=1 GPU3D_PACE=model CONTACT=1

@@ -2,23 +2,19 @@
 
 An unofficial, experimental port of Star Fox US revision 2 to the original 4 MiB Nintendo DS.
 The build translates the game's 65C816 and Super FX programs to C. The ARM9
-runs both processors' generated code and presents their output through the DS
-tile and sprite engines. The ARM7 runs audio. No Super FX BIOS is required.
+runs the generated code and uses the DS tile, sprite and 3D engines.
+The ARM7 handles audio. No Super FX BIOS is required.
 
 **Current scope** includes the opening, title and a reproducible route
-into early Corneria. The port is still below original speed. The
-[flight check](tools/host/CORNERIA.md) flags a video memory mismatch
-on the default schedule. The [clocked experiment](tools/cadence/README.md#clocked-replay)
-matches the 901 aligned Corneria video-memory samples on the host.
-The [timed 4 MiB results](docs/CARTRIDGE.md#cost-of-cpu-checkpoints-and-super-fx-execution)
-measure the opening and the first 225 scored flight updates separately.
-In the recorded benchmark, the [clocked build with fast boot](docs/CARTRIDGE.md#integrated-fast-boot)
-reaches 70.06% of original speed in the opening and 52.30% in flight.
-Flight excludes startup and audio loading. The intro
-still misses some update intervals. Later gameplay, audio quality
-and real DS timing are unverified.
+into early Corneria. The [3D renderer](tools/gpu3d/README.md) trades some
+pixel accuracy for speed. Flight timing is measured over 225 game updates,
+separately from startup and sound loading. The original takes several video
+ticks per new picture. Full-game timing and audio quality on hardware remain
+unverified. The [timed gameplay build](tools/gpu3d/README.md#gameplay-timing)
+completed 225 Corneria updates in 15.823 seconds on the stock 4 MiB
+interpreter, compared with 14.975 seconds in the original.
 
-For the exact benchmark flags, saved controls and next experiments, see the
+For earlier software benchmarks, saved controls and experiments, see the
 [optimization handover](docs/OPTIMIZATION_HANDOVER.md).
 
 ## Local build
@@ -67,70 +63,50 @@ the matching `sf.sfc` next to the NDS file on a DLDI volume. If the
 launcher provides no usable path, place it at `fat:/sf.sfc`. The loader
 checks the image hash. This target is experimental too.
 
-Use `ROM=/path/to/dump.sfc` to select an input when building. The defaults
-are compact `-O1`, packed 65C816 runs with `-fnative-relocated-loops`,
-native Super FX blocks, the shared `fit` pass and an 8 KiB ROM pager. The shared GSU compiler [links native instruction blocks](docs/CARTRIDGE.md#super-fx-instruction-and-dispatch-results)
-and batches horizontal pixel loops, word fills and restoring division. This port
-also enables a guarded ARM9 replacement for the flat polygon routine.
-Use `make debug POLYGONS=0` to keep the compiler optimizations alone.
-The ARM7 uses [upload-only packet polling](docs/CARTRIDGE.md#audio-transfer-measurements)
-with separate paths for the boot ROM and sound RAM. Ordinary playback
-keeps individual port accesses.
-Use `make debug CLOCKS=1 CLIP_HEIGHT=1` for the separate timing trial.
-The optional `GSU_CLUSTERS=1` flag lets connected Super FX code share a
-dispatch function. `GSU_EDGE_LOCALS=1` passes register values directly
-between eligible regions. `GSU_CYCLES=1` moves closed loop groups
-into separate functions. `GSU_BRANCHES=1` shares credit tests between
-conditional successors. `GSU_MASKS=1` batches proven mask drawing loops.
-`GSU_LAYOUT=1` enables finer placement and guarded returns.
-`GSU_MATH=1` enables [fixed-point math recognition and fusion](docs/CARTRIDGE.md#composable-math-trial),
-including [signed byte reductions](docs/CARTRIDGE.md#signed-byte-reductions).
-`GSU_GUARDED=1` tries [memory loops with conditional exits](docs/CARTRIDGE.md#guarded-memory-loops).
-It remains off by default after a slower timed flight.
-`HDMA_STABLE=1` reuses stable scanline spans.
-`PRESENT=1` skips publishing unchanged pictures on DS.
+Use `ROM=/path/to/dump.sfc` to select an input when building.
+
+## Gameplay defaults
+
+`make release`, `make debug`, `make run` and `make regen` use the same
+`PERFORMANCE=1` settings. Run `make help` to see the selected options.
+The build prints the timing, renderer and upload switches before translation.
+
+| Area | Enabled by default |
+| --- | --- |
+| CPU | Compact `-O1`, packed runs, relocated loops, `CLOCKS=1`, `CLOCK_LOOPS=1` and `COARSE=1` |
+| Super FX | `GSU_CLUSTERS`, `GSU_EDGE_LOCALS`, `GSU_BRANCHES`, `GSU_MASKS`, `GSU_LAYOUT` and `GSU_MATH` |
+| Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `CLIP_HEIGHT=1`, `HDMA_STABLE=1` and `POLYGONS=1` |
+| Game hooks | Guarded object contact checks (`CONTACT=1`) and native sound bank transfers (`UPLOAD=1`) |
+| Memory and boot | `FIT=1`, paged ROM, ARM7 audio and `FAST_BOOT=1` |
+
+The [3D renderer](tools/gpu3d/README.md) draws supported shapes using the
+DS geometry engine. Textures use VRAM bank D, leaving bank C for the ARM7
+sample cache. `GPU3D_TEXTURES=0` preserves the larger cache and sends
+textured launches back to the Super FX. `GPU3D=0` uses the software
+renderer throughout. [Native uploads](port/upload.h) accelerate loading
+screens. Ordinary playback keeps individual audio port accesses.
+
+The clocked scheduler uses [constant CPU block costs](port/schedule.h)
+and settles the clock before observable events. `CLOCKS=0` also turns
+off the dependent loop, contact, upload and coarse timing defaults.
+`CLOCK_WINDOWS=1` selects [resumable loops](tools/cadence/README.md#resumable-cpu-loops)
+and disables coarse timing unless explicitly overridden.
+
+For a controlled comparison, use `make clean && make debug PERFORMANCE=0`
+to restore the previous defaults. That schedule has a known Corneria video
+memory mismatch. Individual overrides still work, for example
+`make debug COARSE=0`. Repeat any overrides with `make run` because it
+rebuilds the debug image. Use `make clean` when changing revisions.
+
 `DISCOVERY=1` enables [command and callback discovery](docs/CARTRIDGE.md#experimental-command-and-callback-discovery)
-and checks the generated dispatch table against the known entry points.
-The default uses the checked-in entry lists. With `CLOCKS=1`, `CLOCK_LOOPS=1`
-also permits bounded CPU loops before a scheduling deadline.
-Add `CLOCK_WINDOWS=1` for [branching WRAM loops](tools/cadence/README.md#resumable-cpu-loops).
-With `CLOCKS=1`, `UPLOAD=1` copies the sound banks of the loading
-screens ($03:B109) straight into ARAM instead of one byte per
-handshake. See [port/upload.h](port/upload.h) and the
-[loading profile](tools/loading/profile.sh).
+and checks generated dispatch entries against the known inventory.
+Discovery, `GSU_CYCLES`, `GSU_GUARDED` and the [camera probe](tools/gpu/README.md#live-camera-space-submission)
+remain opt-in. The camera and drawing-cost probes default to the software renderer.
 
-`COARSE=1` (with `CLOCKS=1`, not `CLOCK_WINDOWS=1`) generates with
-`--clock-coarse`: each block charges a constant against the time left
-before the next scheduling event, and the clock is settled before a
-block that may touch a device, an interrupt, a poll yield or any other
-reader ([port/schedule.h](port/schedule.h)). Updates can move by a tick
-now and then; the host Corneria window keeps its 225 updates.
-
-Use `CAMERA_PROBE=1` only with `make debug` and `POLYGONS=1` to
-[submit unprojected vertices](tools/gpu/README.md#live-camera-space-submission)
-to an invisible DS geometry list. The probe adds measurement overhead.
-The camera probe defaults to off.
-`CLOCKS` uses the compiler’s `--clock-header` and `--clock-hints` for
-CPU time. The clocked build also enables `-fcomposed-ir`. Both builds let
-`fit` choose a packed handler count from the compiler report and check
-the actual instruction TCM usage before accepting a split. See
-`build/game/fit.json` for the decision and `build/game/fit-final.json`
-for final link measurements. `make regen` alone emits the first pass
-because placement needs an ARM link. Use the generated set from
-`make debug` for a host comparison with the cartridge.
-A guarded callback charges ordinary blocks directly when
-no observer or scheduler event needs service. The option also enables
-DMA and Super FX line accounting and
-168 KiB of read cache in 4 KiB pages. `CLIP_HEIGHT` clips background pixel
-writes to the configured screen height for comparison with Snes9x. Both default to
-zero and can be tested separately. Repeat the options with `make run`
-or it will rebuild the ordinary configuration.
-Execution checkpoints drive cooperative scheduling. Keep full
-block callbacks enabled when changing the code generation settings.
-The port omits auxiliary history writes but retains the PC ring and
-live events.
-`make clean` removes the local Make and host probe outputs and retains
-independent reference captures.
+The shared `fit` pass checks the linked ARM9 image against 4 MiB.
+See `build/game/fit.json` and `build/game/fit-final.json`. Use the
+generated set from `make debug` for host comparisons. `make regen`
+only emits the first pass because final placement requires an ARM link.
 
 ## Verification
 
@@ -143,9 +119,11 @@ sh tools/host/check.sh
 ```
 
 This uses the same generated CPU and GSU and game callbacks, with resident
-ROM, a local SPC and software PPU. It checks six ordered, visible VRAM and
+ROM, a local SPC and software PPU. It checks six ordered mode, frame and
 palette checkpoints against [independent Snes9x captures](tools/cadence/README.md)
-and exercises Start separately. The logs and PPM images are in `build/host`.
+and exercises Start separately. With GPU3D, the final picture lives outside
+guest VRAM. Use the [software replay](tools/cadence/README.md#clocked-replay)
+for VRAM comparisons. The logs and PPM images are in `build/host`.
 These tests do not measure DS speed or compare every pixel. For a different
 window, use e.g. `SF_INTERVAL=1 SF_CAPTURE=1 sh tools/host/run.sh 226`.
 
@@ -154,7 +132,11 @@ After `make debug`, run `sh tools/cadence/boot.sh` for a short timed
 a guest tick and report no fault. A successful link can still leave
 insufficient heap for startup.
 
-After the checks, run `sh tools/host/work.sh` to rank Super FX work by
+For a [timed flight](tools/host/CORNERIA.md#timed-4-mib-comparison), run the host intro
+and Corneria checks on the same debug build. The full VRAM comparison
+reports a mismatch with GPU3D.
+
+After the software replay, run `sh tools/host/work.sh` to rank Super FX work by
 launch entry, guest PC and execution path. The optional arguments are the
 exclusive starting tick and inclusive ending tick, defaulting to 48 and
 1,276 on the ordinary schedule. With `CLOCKS=1` the host route and
@@ -175,7 +157,7 @@ Do not use the number of elapsed DS display frames as the guest's frame index.
 
 ## Drawing and DS 3D experiments
 
-After `make debug` or `make regen`, run `sh tools/host/spans.sh` to compare
+After `make debug PERFORMANCE=0`, run `sh tools/host/spans.sh` to compare
 scalar pixels, compiled spans and the polygon replacement. It replays the
 intro and checks each accepted polygon against the generated code at the
 same instruction boundary. See the [latest 4 MiB measurements](docs/CARTRIDGE.md#super-fx-memory-and-dispatch)
@@ -194,6 +176,7 @@ the named drawing functions at about 15% of the remaining time gap
 even if they could run for free. The [GPU probe](tools/gpu/) extracts the original projected vertices before
 the Super FX rasterizer. Run `sh tools/gpu/run.sh 254` or
 `sh tools/gpu/run.sh 986` for an isolated stock DS rendering test. Its
-temporary cartridge and captured data stay in `build/gpu`. The game uses
-the CPU path because guest pixel reads and DMA still need the exact
-framebuffer. See [graphics interception](docs/CARTRIDGE.md#graphics-interception).
+temporary cartridge and captured data stay in `build/gpu`. This older probe
+measures the software path. The default renderer
+is described in the [3D notes](tools/gpu3d/README.md).
+See [graphics interception](docs/CARTRIDGE.md#graphics-interception).

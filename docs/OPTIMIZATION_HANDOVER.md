@@ -69,7 +69,7 @@ no CPU overclock. Reference files are independent of the generated game.
 
 ~~~sh
 mkdir -p build/measure
-SF_CLOCK_REPORT=build/measure/clocks.json make debug \
+SF_CLOCK_REPORT=build/measure/clocks.json make debug PERFORMANCE=0 \
   GUEST_OPT=O1 FIT=1 POLYGONS=1 FAST_BOOT=1 \
   CLOCKS=1 CLOCK_LOOPS=1 CLIP_HEIGHT=1 HDMA_STABLE=1 \
   GSU_CLUSTERS=1 GSU_EDGE_LOCALS=1 GSU_BRANCHES=1 GSU_MASKS=1 \
@@ -79,8 +79,8 @@ sh tools/host/check.sh
 sh tools/host/corneria.sh
 ~~~
 
-Plain `make debug` has fast boot but leaves the experimental clock and
-GSU switches off. Its older schedule has a known Corneria mismatch.
+Plain `make debug` now uses the [gameplay defaults](../README.md#gameplay-defaults).
+`PERFORMANCE=0` preserves the historical starting point for this comparison.
 The command above uses compact O1, a 42 × 4 KiB ROM cache and actual
 link-driven placement. Leave `CLOCK_WINDOWS`, `GSU_GUARDED`,
 `GSU_CYCLES` and `CAMERA_PROBE` off for the control. Keep full block

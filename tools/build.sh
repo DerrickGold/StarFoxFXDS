@@ -139,6 +139,7 @@ run() {
     }
 }
 
+stage "CLOCKS=$CLOCKS COARSE=$COARSE GPU3D=$GPU3D PRESENT=$PRESENT CONTACT=$CONTACT UPLOAD=$UPLOAD DISCOVERY=$DISCOVERY"
 stage "Translating Super FX code"
 run go -C snesrecomp-go build -o "$PWD/build/tools/v2regen" ./cmd/v2regen
 set --

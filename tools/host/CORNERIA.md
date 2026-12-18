@@ -11,7 +11,9 @@ sh tools/host/corneria.sh
 
 The second command links a temporary host probe with the current objects.
 It replaces only `build/host/corneria.log`. The standard host replay and
-ARM images are unchanged. The default limit is 4,470 host ticks or 6,010 with `CLOCKS=1`. An
+ARM images are unchanged. The default limit is 6,010 host ticks, or 4,470 with `CLOCKS=0`.
+GPU3D checks the update sequence and page flips. Use the
+[clocked software replay](../cadence/README.md#clocked-replay) to compare VRAM. An
 optional first argument sets a different limit for investigation. A
 short run still exits with an error if it misses the comparison window.
 
@@ -160,19 +162,23 @@ both processors. Check ARM9 page loads and elapsed time separately.
 ## Timed 4 MiB comparison
 
 Use the stock interpreter with the local guest input, watch and top-screen
-capture extensions. Build the cartridge with `make debug` and rerun both
-host commands above with its matching objects before timing. The flight
-checker currently reports a reference mismatch on the original schedule.
-Inspect the failure first. A complete trace is still useful for diagnosis.
+capture extensions. From the project root, use one build for the host
+replays and timing run.
 
 ```sh
-sh tools/host/work.sh '' '' flight
-sh tools/cadence/flight.sh
+make debug
+sh tools/host/check.sh
+sh tools/host/corneria.sh
+FRAMES=17000 sh tools/cadence/flight.sh
 ```
 
-The first command independently counts retired work and compares the
-instrumented host trace byte for byte. The second extracts eight real
-Start presses from the host log and samples the ARM9 at `RtlRunFrame`.
+The flight script extracts eight Start presses from the host log and
+samples the ARM9 at `RtlRunFrame`. It still requires the full software
+VRAM and timing reference for a passing exit status. GPU3D draws outside
+guest VRAM, so a completed run can report a time and fail this comparison.
+Check the update count, buffer flips, palette, fault checks and interval
+differences before using that time. See the [software replay](../cadence/README.md#clocked-replay)
+for the separate reference comparison.
 Set `PROFILE=1` to write a site profile to a fresh `build/measure/flight-pc`.
 Use `FRAMES=25200` to extend the default 22,000 display refreshes. The
 screenshot and final status dump in `build/debug/flight.*` can be later

@@ -46,13 +46,14 @@ $(OUT)/%.o: build/%.c tools/core.mk tools/env.sh
 	@$(CC) $(FLAGS) -std=gnu11 -c $< -o $@
 
 $(OUT)/runtime/src/snes/gsu.o $(OUT)/runtime/src/core/common_cpu_infra.o $(OUT)/runtime/src/runner/runner_ppu_services.o: FLAGS += -include build/gen/sf_timing.h
-$(OUT)/runtime/src/snes/gsu.o $(OUT)/runtime/src/core/common_cpu_infra.o $(OUT)/runtime/src/runner/runner_ppu_services.o: build/gen/sf_timing.h
 
 # Only diagnostic GPU bounds define anything dma.c reads from this header.
 $(OUT)/runtime/src/snes/dma.o: FLAGS += -include build/gen/sf_draw.h
 $(OUT)/runtime/src/snes/dma.o: build/gen/sf_draw.h
 
 $(CPU_OBJECTS): FLAGS += -include build/gen/sf_timing.h
-$(CPU_OBJECTS): build/gen/sf_timing.h
+# Clock switches also change the runtime definitions passed to every object.
+# The generated header keeps its timestamp while those switches stay the same.
+$(OBJECTS): build/gen/sf_timing.h
 
 -include $(OBJECTS:.o=.d)
