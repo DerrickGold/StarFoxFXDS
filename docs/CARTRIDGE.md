@@ -2626,9 +2626,9 @@ still need review.
 On the restart route the host stopped at tick 23,579 with `$04:83D9`
 as the last block. The destination `$04:805F` already existed. Repeated
 JMLs into the pushed dispatcher at `$09:BADE` left earlier host calls
-active until the recursion limit fired. The new path uses a tail transfer
-for that verified jump and preserves the guest stack. The guard stays
-active. Host runs also fail on missing register-width variants that
+active until the recursion limit fired. The recompiler now emits every
+long jump and every resolved table jump as a tail transfer, with or without
+discovery, and preserves the guest stack. The guard stays active. Host runs also fail on missing register-width variants that
 could previously leave the process exit status at zero.
 
 The measured build retained nine conservative roots in the extra
@@ -2647,6 +2647,20 @@ ticks after the level began, with the recursion limit at `$04:805F` and
 interpreter stopped at the same ticks with `exit(43947)` from `0x2013ccf`,
 the message a physical DS showed. With `DISCOVERY=1` the same four plays
 ran 9,000 ticks without an error.
+
+The cause was not a missing target. A long jump was emitted as a C call,
+so each script command nested one more activation until the guard stopped
+it. At first only discovery fixed this, and only for the dispatcher it
+recognized. The recompiler now retires the activation at every such jump
+(`TestJumpCyclesUseConstantHostStackNative` in snesrecomp-go). With that
+change the `DISCOVERY=0` plays pass the old stop and run 2,005 to 2,236
+ticks into the level. They then stop at a different fault, a dispatch miss
+from `$1F:D32F` to the callback `$00:F99F`, which only discovery or
+`recomp/static-callbacks.txt` supplies. Keep `DISCOVERY=1`.
+
+The same change reduced the image. The fitted cartridge has 53,468 bytes
+of final free heap instead of 28,188. Training with no input ran at 50.79
+FPS instead of 51.03 over ticks 1160-2030 in the timed interpreter.
 
 #### Packed options and speed
 

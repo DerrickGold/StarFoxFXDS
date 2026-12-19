@@ -97,9 +97,9 @@ memory mismatch. Individual overrides still work, for example
 `make debug COARSE=0`. Repeat any overrides with `make run` because it
 rebuilds the debug image. Use `make clean` when changing revisions.
 
-`DISCOVERY=1` enables [command and callback discovery](docs/CARTRIDGE.md#experimental-command-and-callback-discovery)
+`DISCOVERY=1`, the default, enables [command and callback discovery](docs/CARTRIDGE.md#experimental-command-and-callback-discovery)
 and checks generated dispatch entries against the known inventory.
-Discovery, `GSU_CYCLES`, `GSU_GUARDED` and the [camera probe](tools/gpu/README.md#live-camera-space-submission)
+`GSU_CYCLES`, `GSU_GUARDED` and the [camera probe](tools/gpu/README.md#live-camera-space-submission)
 remain opt-in. The camera and drawing-cost probes default to the software renderer.
 
 The shared `fit` pass checks the linked ARM9 image against 4 MiB.
