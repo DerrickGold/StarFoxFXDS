@@ -53,7 +53,7 @@ reads a fixed list of files and produces these outputs.
 | Output under `build/release/` | Purpose |
 | --- | --- |
 | `StarFoxDS.nds` | Original DS cartridge, external ROM required |
-| `StarFoxDS-v0.3.0.zip` | Cartridge, player guide, release notes, screenshots and license notices |
+| `StarFoxDS-v0.4.0.zip` | Cartridge, player guide, release notes, screenshots and license notices |
 | `StarFoxDS.nds.sha256` | Digests of the cartridge and ZIP |
 
 Keep the ZIP and checksum file as release assets outside Git. Use

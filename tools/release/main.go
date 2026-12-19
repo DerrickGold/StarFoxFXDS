@@ -16,7 +16,7 @@ import (
 const (
 	releaseDir = "build/release"
 	player     = "StarFoxDS.nds"
-	bundle     = "StarFoxDS-v0.3.0.zip"
+	bundle     = "StarFoxDS-v0.4.0.zip"
 )
 
 // NitroFS has one root directory, with file ID 0 pointing to port.txt.
@@ -75,6 +75,7 @@ var files = []struct{ name, source string }{
 	{"screenshots/title.png", "screenshots/title.png"},
 	{"screenshots/map.png", "screenshots/map.png"},
 	{"screenshots/corneria.png", "screenshots/corneria.png"},
+	{"screenshots/training.png", "screenshots/training.png"},
 	{"screenshots/both-screens.png", "screenshots/both-screens.png"},
 	{"licenses/snesrecomp-go.txt", "snesrecomp-go/LICENSE"},
 	{"licenses/snesrecomp-nds.txt", "snesrecomp-nds/LICENSE"},

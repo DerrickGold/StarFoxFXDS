@@ -83,7 +83,7 @@ run: debug
 clean:
 	@rm -rf build/.nds-tmp build/go-cache build/host build/gpu build/core build/fit build/gen build/gsu build/tools build/game build/arm7-stock
 	@rm -f build/debug/StarFoxDS.nds build/release/StarFoxDS.nds build/build.log build/host-check.log
-	@rm -f build/release/StarFoxDS.nds.sha256 build/release/StarFoxDS-v0.3.0.zip
+	@rm -f build/release/StarFoxDS.nds.sha256 build/release/StarFoxDS-v0.4.0.zip
 
 help:
 	@echo 'PERFORMANCE=1   Gameplay defaults. Use PERFORMANCE=0 for the previous baseline.'
