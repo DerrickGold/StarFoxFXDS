@@ -151,20 +151,21 @@ if [ "$POLYGONS" = 1 ]; then set -- --hook 01:a681; fi
 if [ "$CAMERA_PROBE" = 1 ]; then
     set -- "$@" --hook 01:8a4b --hook 01:8d7e --hook 01:8de4
 fi
-# GPU3D=1 draws the shapes natively (port/gpu3d.h). Translate every launch
-# of the Super FX but the renderer's, $01:AC1D.
+# GPU3D=1 draws the shapes ($01:AC1D, port/gpu3d.h) and the map's planets
+# and pictures ($01:B807, $01:CBF6 and $01:CC59, port/planet.h) natively,
+# and clears the picture ($01:B0CB and $01:B0E2, port/picture.h).
+# Translate every other launch of the Super FX.
 if [ "${GPU3D:-0}" = 1 ]; then
     run build/tools/v2regen gsu --rom "$ROM" --out /dev/null --report "$tmp/launches.json"
     entries=$(sed -n '/"entries"/,/]/s/^ *\([0-9][0-9]*\),*$/\1/p' "$tmp/launches.json")
-    case " $(echo $entries) " in
-        *" 109597 "*) ;;
-        *) echo "The Super FX renderer at 01:AC1D was not found in $ROM." >&2; exit 1 ;;
-    esac
+    left=0
     for entry in $entries; do
-        if [ "$entry" != 109597 ]; then
-            set -- "$@" --entry "$(printf '%02x:%04x' $((entry / 65536)) $((entry % 65536)))"
-        fi
+        case $entry in
+            109597|110795|110818|112647|117750|117849) left=$((left + 1)) ;;
+            *) set -- "$@" --entry "$(printf '%02x:%04x' $((entry / 65536)) $((entry % 65536)))" ;;
+        esac
     done
+    if [ $left != 6 ]; then echo "The Super FX launches that the port replaces were not all found in $ROM." >&2; exit 1; fi
 fi
 case "${GSU_CLUSTERS:-0}" in
     0) ;;

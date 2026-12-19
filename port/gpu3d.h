@@ -12,8 +12,9 @@
  * gpu3d_render() never writes guest memory. It returns false on any path
  * the prototype does not translate; the caller then runs the original
  * program for that launch. gpu3d_commit() applies the renderer's guest
- * visible side effects (particle ageing, HUD counters, ground dot state,
- * the cleared picture half) once the caller has accepted the scene.
+ * visible side effects (particle ageing, HUD counters, ground dot state)
+ * once the caller has accepted the scene. The caller clears the right half
+ * of the picture when clear_right is set.
  *
  * Mirrored routines (all bank $01):
  *   AC1D  entry       B0BB right-half clear   A789 ground dots
@@ -1835,7 +1836,6 @@ static void gpu3d_commit(SrGsu *g, const G3Scene *s)
 {
     uint8_t *ram = g->ram;
 #define G3_STW(a, v) (ram[(a)] = (uint8_t)(v), ram[(a) + 1] = (uint8_t)((v) >> 8))
-    if (s->clear_right) memset(ram + 0x5600, 0, 0x2a00);
     if (s->dots_ran) {
         G3_STW(0x62, s->dot_x);
         G3_STW(0x2c, s->dot_y);

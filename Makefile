@@ -16,7 +16,8 @@ ROM ?= sf.sfc
 JOBS ?= 8
 GUEST_OPT ?= O1
 FIT ?= 1
-FAST_BOOT ?= 1
+# UPLOAD=1 writes the boot list to ARAM as well and leaves nothing to speed up.
+FAST_BOOT ?= $(if $(filter 1,$(UPLOAD)),0,1)
 POLYGONS ?= 1
 CAMERA_PROBE ?= 0
 GPU_BOUND ?= 0
@@ -84,7 +85,7 @@ help:
 	@echo 'DISCOVERY=1     Callback discovery and sparse dispatch, on by default. 0 crashes in Training (see docs/CARTRIDGE.md)'
 	@echo 'make regen      Translate the CPU and Super FX programs without packaging'
 	@echo 'make clean      Remove Make outputs, retaining independent reference captures'
-	@echo 'FAST_BOOT=0 restores the single-byte IPL handshake and full PCM cache'
+	@echo 'FAST_BOOT=1     Computed boot ROM handshakes for UPLOAD=0, at 8 KiB of the PCM cache'
 	@echo 'CAMERA_PROBE=1 with debug measures hidden camera-space GPU lists and keeps normal rendering'
 	@echo 'GPU_BOUND=1 with debug drops polygon hook pixels, =2 also the picture upload: bounds, never correct'
 	@echo 'Active clock settings: CLOCKS=$(CLOCKS) CLOCK_LOOPS=$(CLOCK_LOOPS) COARSE=$(COARSE) CONTACT=$(CONTACT) UPLOAD=$(UPLOAD)'

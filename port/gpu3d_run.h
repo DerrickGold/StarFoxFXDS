@@ -44,10 +44,14 @@
 #pragma GCC optimize("O2")
 #include "gpu3d.h"
 #include "text.h"
+#include "planet.h"
+#include "picture.h"
 #pragma GCC pop_options
 #else
 #include "gpu3d.h"
 #include "text.h"
+#include "planet.h"
+#include "picture.h"
 #endif
 #if SF_GPU3D_ORACLE
 #include "sf_gpu3d_oracle.h"
@@ -88,6 +92,8 @@ volatile struct {
      * scenes that kept an older palette (staging full). */
     uint32_t sprites, texfaces, palettes, palette_misses;
     uint32_t texts;  /* message text programs run natively */
+    uint32_t pictures;  /* planets and pictures of the map (planet.h) */
+    uint32_t picture_ticks, peak_picture_ticks;
 } g_sf_gpu3d __attribute__((used));
 
 /* Scenes drawn and not sent yet, oldest first. Sending one while the swap of
@@ -103,7 +109,9 @@ static struct {
     /* fin: a launch has finished. ready: the one the guest handed over at
      * phase 6 ($18), which the next flip shows. */
     bool fin, ready;
-    bool text;  /* the active program is message text */
+    /* The STOP of the active program, bank 1, or 0 for a 3D scene. Its
+     * picture is already drawn: message text or a picture of the map. */
+    uint16_t stop;
 } sf_g3;
 
 static uint32_t sf_g3_model(const G3Scene *s)
@@ -246,6 +254,7 @@ static void sf_g3_stop(SrGsu *g)
 {
     const G3Scene *s = &sf_g3_scenes[sf_g3.next];
     gpu3d_commit(g, s);
+    if (s->clear_right) sf_pic_clear(g, 1);
     sf_g3.next ^= 1u;
     ++sf_g3.pending;  /* sent at its flip */
     g->pc = 0x01ac96;
@@ -259,14 +268,41 @@ static void sf_g3_stop(SrGsu *g)
     sf_g3.fin = true;
 }
 
-/* The STOP at $01:B602, after the message text of port/text.h. */
-static void sf_g3_text_stop(SrGsu *g)
+/* The STOP of a program whose picture is drawn ($01:B602 for text). */
+static void sf_g3_plain_stop(SrGsu *g)
 {
-    g->pc = 0x01b603;
-    g->r[15] = 0xb604;
+    g->pc = 0x010000u | (uint16_t)(sf_g3.stop + 1u);
+    g->r[15] = (uint16_t)(sf_g3.stop + 2u);
     g->sfr = (uint16_t)((g->sfr & (SR_GSU_GO | SR_GSU_IRQ)) | SR_GSU_Z);
     sr_gsu_stop(g);
-    sf_g3.active = sf_g3.text = false;
+    sf_g3.active = false;
+    sf_g3.stop = 0;
+}
+
+/* A launch of planet.h, if this is one. */
+static bool sf_g3_map_launch(SrGsu *g)
+{
+    if (g->pc != SF_BALL_LAUNCH && g->pc != SF_SCALE_LAUNCH && g->pc != SF_ICON_LAUNCH) return false;
+#if !defined(SF_HOST)
+    const uint32_t start = SnesDs_Clock();
+#endif
+    if (g->pc == SF_BALL_LAUNCH) {
+        sf_g3.remaining = sf_ball_run(g);
+        sf_g3.stop = 0xb99f;
+    } else if (g->pc == SF_SCALE_LAUNCH) {
+        sf_g3.remaining = sf_scale_run(g);
+        sf_g3.stop = 0xcca6;
+    } else {
+        sf_g3.remaining = sf_icon_run(g);
+        sf_g3.stop = 0xcc57;
+    }
+    ++g_sf_gpu3d.pictures;
+#if !defined(SF_HOST)
+    const uint32_t ticks = SnesDs_Clock() - start;
+    g_sf_gpu3d.picture_ticks += ticks;
+    if (ticks > g_sf_gpu3d.peak_picture_ticks) g_sf_gpu3d.peak_picture_ticks = ticks;
+#endif
+    return true;
 }
 
 /* In place of sr_gsu_step at the scheduler's call sites. */
@@ -278,7 +314,7 @@ static unsigned sf_gsu_step(SrGsu *g, unsigned budget)
         g->instructions += n;
         sf_g3.remaining -= n;
         if (!sf_g3.remaining) {
-            if (sf_g3.text) sf_g3_text_stop(g);
+            if (sf_g3.stop) sf_g3_plain_stop(g);
             else sf_g3_stop(g);
         }
         return n;
@@ -286,13 +322,25 @@ static unsigned sf_gsu_step(SrGsu *g, unsigned budget)
     if (budget && g->starting && (g->sfr & SR_GSU_GO) && (g->scmr & SR_GSU_RON) && !g->fault) {
         if (g->pc == 0x01ac1d) {
             sf_g3_launch(g);
+        } else if (g->pc == SF_PIC_LEFT || g->pc == SF_PIC_RIGHT) {
+            sf_g3.stop = g->pc == SF_PIC_LEFT ? 0xb0e0 : 0xb0f7;
+            sf_g3.remaining = sf_pic_clear_run(g);
         } else if (g->pc - 0x01b4ee <= 0x01b54b - 0x01b4ee) {
             const uint32_t n = sf_text_run(g);
-            if (!n) return sr_gsu_step(g, budget);
+            if (!n) {
+                sf_pic_launch(g);
+                return sr_gsu_step(g, budget);
+            }
+            /* A picture of another height has other columns. */
+            if ((g->scmr & 0x24u) == 0x20u) sf_pic_add(sf_text_rows[0], sf_text_rows[1]);
+            else sf_pic_add(0, SF_PIC_ROWS);
             sf_g3.remaining = n;
-            sf_g3.text = true;
+            sf_g3.stop = 0xb602;
             ++g_sf_gpu3d.texts;
+        } else if (sf_g3_map_launch(g)) {
+            sf_pic_add(0, SF_PIC_ROWS);
         } else {
+            sf_pic_launch(g);
             return sr_gsu_step(g, budget);
         }
         g->starting = false;

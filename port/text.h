@@ -25,6 +25,9 @@ static inline void sf_text_put(uint8_t *ram, uint16_t at, uint16_t v)
     ram[at + 1u] = (uint8_t)(v >> 8);
 }
 
+/* The tile rows the last launch drew in, from and past. */
+static uint8_t sf_text_rows[2];
+
 /* One glyph at (x, y), clipped to the 256 x rows picture at $2C00. Rows
  * hold the leftmost pixel in the top bit. A set pixel takes the color. */
 static void sf_text_glyph(uint8_t *ram, const uint8_t *rows, unsigned width, unsigned x, unsigned y,
@@ -73,6 +76,8 @@ static uint32_t sf_text_run(SrGsu *g)
     uint16_t space_at = g3_w(&c, 0x9c), space_width = g3_w(&c, 0x9a), last = 0, next = 0;
     unsigned steps = 0;
     bool broke = false;
+    sf_text_rows[0] = 32;
+    sf_text_rows[1] = 0;
     for (;;) {
         /* $B604: codes and widths up to the last space that fits. */
         uint16_t at = line, letters = 0;
@@ -135,6 +140,10 @@ static uint32_t sf_text_run(SrGsu *g)
                 uint8_t rows[24];
                 g3_rom_block(g, 0x8000u + ((SF_TEXT_FONT + 24u * code) & 0x7fffu), rows, sizeof rows);
                 sf_text_glyph(ram, rows, w, x & 255u, y, color & 15u, tiles);
+                const unsigned top = (y & 255u) >> 3, past = (((y & 255u) + 11u) >> 3) + 1u;
+                if (past > 32u) sf_text_rows[0] = 0;  /* wrapped to the top */
+                else if (top < sf_text_rows[0]) sf_text_rows[0] = (uint8_t)top;
+                if (past > sf_text_rows[1]) sf_text_rows[1] = (uint8_t)past;
                 width = w;
                 unsigned set = 0;
                 for (unsigned k = 0; k < 24u; k += 2) {

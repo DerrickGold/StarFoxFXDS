@@ -1,0 +1,60 @@
+# What fast instruction memory holds with GPU3D=1, after the library's
+# itcm_runtime.txt and itcm_compact.txt (tools/env.sh). It replaces the
+# library's itcm_superfx.txt: the shapes, message text and map pictures are
+# native, so its pixel, fill and copy helpers (about 4.9 KB) hardly run.
+# Format: snesrecomp-nds TOOLS.md, "?" for a function that may be missing.
+
+# Super FX: launches, ROM and RAM access and arithmetic of the programs left
+?cpu_trace_block
+?cpu_trace_block_clocked
+?sr_gsu_step@gsu.o
+?sr_gsu_linear_rom@gsu.o
+?sr_gsu_linear_rom_pair@gsu.o
+?fx_clear@program.o
+?fx_sz@program.o
+?fx_sz8@program.o
+?fx_linear@program.o
+?fx_cv@program.o
+?fx_sum16@program.o
+?fx_sum_cv@program.o
+?fx_sum_c@program.o
+?fx_ram_bank@program.o
+?fx_ram_word@program.o
+?fx_ram_store_word@program.o
+?fx_ram_read_pair@program.o
+?sr_product16@program.o
+?fx_load@program.o
+?fx_store@program.o
+?sr_gsu_run_indexed@program.o
+?fx_sum16.constprop.0@program.o
+?fx_sum16.constprop.1@program.o
+?fx_sum_cv.constprop.0@program.o
+?fx_sum_cv.constprop.1@program.o
+?fx_sum_c.constprop.0@program.o
+?fx_sum_c.constprop.1@program.o
+?fx_load.constprop.0@program.o
+?fx_load.constprop.1@program.o
+?fx_store.constprop.0@program.o
+?fx_store.constprop.1@program.o
+?fx_flag.constprop.0@program.o
+?fx_flag.constprop.1@program.o
+?fx_product.constprop.0@program.o
+?fx_product.constprop.1@program.o
+?fx_arithmetic.constprop.0@program.o
+?fx_arithmetic.constprop.1@program.o
+?fx_inc.constprop.0@program.o
+?fx_inc.constprop.1@program.o
+?fx_mult.constprop.0@program.o
+?fx_mult.constprop.1@program.o
+
+# The most instruction cache misses per byte in a busy Training flight
+# (docs/CARTRIDGE.md): guest returns and jumps, ROM and register access,
+# and the slow way through the block clock.
+?paired_tail_resolved
+?sr_return_native
+?sr_tail_transfer_to
+?sr_take_dispatch_leaf
+?sr_clock_checkpoint_fallback
+?rom_half_offset@cpu_state.o
+?snes_readReg_at
+?snes_writeReg

@@ -10,7 +10,9 @@ polygons, lines, rectangles and dots, textured faces and billboards to the
 DS 3D engine ([gpu3d_run.h](../../port/gpu3d_run.h)). The DS 3D output
 takes the place of SNES BG1 on DS BG0 through the `SNESDS_3D_LAYER` option
 of snesrecomp-nds. Message text has its own native version
-([text.h](../../port/text.h), below). Every other launch PC runs as before.
+([text.h](../../port/text.h), below), as have the planets and pictures of
+the map ([planet.h](../../port/planet.h)) and the clears of the picture
+([picture.h](../../port/picture.h)). Every other launch PC runs as before.
 
 ## Who does what
 
@@ -128,6 +130,32 @@ the native renderer has to draw whatever the game asks for:
   (`incomplete`, `fail_bits`) and the objects left out (`skipped`). An
   object that runs past a limit of `G3Scene` is left out alone; the rest
   of the picture is drawn.
+
+## The planets of the map
+
+Three more programs draw on the mission map and in the zoom before every
+stop: `$01:B807` turns a planet's map into a lit ball, `$01:CC59` scales
+the picture of a stop that is not round, and `$01:CBF6` copies a 32 x 32
+picture. [planet.h](../../port/planet.h) does all three natively and the
+cartridge no longer holds them. Board RAM and the registers left behind
+equalled the original's in all 20,000 random launches of each
+([planet.sh](planet.sh)). The instruction count, which paces the game, is
+a fit: -1.3, 0.0 and +2.9% in total, and at most 14% for one launch.
+
+## The picture that stays empty
+
+The game still clears the 224 x 192 picture at `$2C00` for every frame and
+copies both halves to VRAM, 21.5 KB, although only message text and the
+faces beside it are drawn there now. [picture.h](../../port/picture.h)
+keeps the tile rows of each half that may hold anything. The clears
+(`$01:B0CB` and `$01:B0E2`) touch only those, and the DMA compares only
+those and the ones the last copy left (`g_sr_dma_rows` in snesrecomp-go).
+Any other program counts as all rows, except five that were seen to leave
+the picture alone in 41,000 launches of both host routes, and the face
+(`$01:D15B`), which has a fixed size. So does any store by the CPU. The host
+build checks every copy byte by byte and stops at a byte outside the rows:
+none in 10,900 copies of the Training and campaign routes, which needed
+23 to 29% of the rows.
 
 ## Text in the scene and on the screen
 
@@ -266,6 +294,7 @@ script still reports a failed full reference comparison as described above.
 | `SF_GPU3D_RECORD=f.rec SF_GPU3D_EVERY=1 SF_GPU3D_NATIVE=1 ...` | Records launches: board RAM, the Super FX picture and the instruction count. Player ROM data: never commit a recording. |
 | `sh tools/gpu3d/bench.sh sf.sfc f.rec... >scenes.csv` | Renders recorded launches again and compares the pictures, in seconds. One line per launch with the duration model's features. |
 | `sh tools/gpu3d/models.sh sf.sfc` | Renders every model of the ROM in many states; fails if one is incomplete. |
+| `sh tools/gpu3d/planet.sh sf.sfc [LAUNCHES]` | Runs random launches of `$01:B807`, `$01:CBF6` and `$01:CC59` natively and in the original programs, which it translates from the ROM itself, and compares board RAM and the registers left behind. |
 | `python3 tools/gpu3d/gsudis.py ROM BANK:ADDR [count]` | Super FX disassembler for reading the renderer's paths. |
 
 `make debug GPU3D=1 AUDIO_STATS=1` (measurement only) adds snesrecomp-nds's

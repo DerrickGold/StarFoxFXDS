@@ -2,9 +2,9 @@
 
 /* UPLOAD=1: native sound uploads. $03:B109 sends one list of ROM
  * segments to the SPC700 a byte at a time. After reset ($1F65 = 0) the
- * receiver is the boot ROM; every later list goes to the sound driver's
- * own copy of the IPL loop at ARAM $0ED5, which no DS fast path
- * recognizes. The DS spends about 0.2 ms per byte there: 59 s over the
+ * receiver is the boot ROM, which holds the driver itself (10 KB); every
+ * later list goes to the driver's own copy of the IPL loop at ARAM $0ED5,
+ * which no DS fast path recognizes. The DS spends about 0.2 ms per byte there: 59 s over the
  * eight uploads before the Corneria flight.
  *
  * For a list sent to the driver, the native routine keeps both
@@ -17,7 +17,8 @@
  * so $2140 reads $AA until the driver next writes that port, and the
  * SPC700 spends no time in the transfer. The original leaves it ahead of
  * the CPU's clock, and it then plays nothing for 27-87 ticks after each
- * upload; native uploads play on. The boot ROM list keeps the original.
+ * upload; native uploads play on. The boot ROM's list goes the same way,
+ * from its wait at $FFCF to the driver's entry at $0400.
  *
  * The heads of an empty list pass through the real checkpoint, and every
  * byte is charged as one lap of the linear loop at $03:B221. */
@@ -31,7 +32,8 @@
 #error "UPLOAD=1 needs CLOCKS=1"
 #endif
 
-enum { SF_UP_LIST = 0xaee9, SF_UP_CHUNK = 512 };
+/* SF_UP_WAIT: CPU cycles, 3.5 per cycle of the SPC700. */
+enum { SF_UP_LIST = 0xaee9, SF_UP_DRIVER = 0x8020, SF_UP_CHUNK = 512, SF_UP_WAIT = 1792 };
 
 typedef struct {
     uint16_t x, y, off, len;  /* X and Y at $B1ED, last list entry */
@@ -195,9 +197,10 @@ bool SfSpcUploadReady(CpuState *cpu, RecompCompiledEntry source)
     if (source.entry_pc24 != 0x03b109u || cpu != &g_cpu || inside_irq || g_fail || gsu.fault ||
         cpu->emulation || cpu->_flag_D || cpu->D || (db & 0x40u) ||
         s < 0x100u || s > 0x1ff0u || (s >= 0x1f3fu && s <= 0x1f65u) ||
-        (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) || !sr_unobserved_wram(0) ||
-        (pending.charge != EMPTY_BLOCK && pending.charge != CPU_BLOCK) ||
-        !g_ram[0x1f65])
+        (gsu.sfr & SR_GSU_GO) || !sr_unobserved_wram(0) ||
+        /* At power-on one is pending, held back until the CLI at the end. */
+        ((gsu.sfr & SR_GSU_IRQ) && !cpu->_flag_I) ||
+        (pending.charge != EMPTY_BLOCK && pending.charge != CPU_BLOCK))
         return false;
     SfUpPlan plan;
     uint8_t id;
@@ -221,10 +224,12 @@ RecompReturn SfSpcUpload(CpuState *cpu, RecompCompiledEntry source)
     const unsigned next = xw ? (list + 1u) & 0xffffu : (list + 1u) & 0xffu;
     g_ram[0x1f63] = (uint8_t)next;
     if (xw) g_ram[0x1f64] = (uint8_t)(next >> 8);
-    /* An interrupt at the first head cannot clear $1F65. */
-    if (!g_ram[0x1f65]) fail(13);
-    sf_up_head(cpu, 0x03b11c, 1, !xw);
-    cpu_write8(cpu, db, 0x2140, 0xff);
+    /* The first list after a reset goes to the boot ROM, which is ready. */
+    const bool boot_rom = !g_ram[0x1f65];
+    if (!boot_rom) {
+        sf_up_head(cpu, 0x03b11c, 1, !xw);
+        cpu_write8(cpu, db, 0x2140, 0xff);
+    }
     sf_up_head(cpu, 0x03b121, 1, !xw);
     g_ram[0x1f65] = 1;
     /* REP #$30, LDY #0, LDA #$BBAA, then CMP $2140 until it matches */
@@ -233,13 +238,20 @@ RecompReturn SfSpcUpload(CpuState *cpu, RecompCompiledEntry source)
     for (;;) {
         sf_up_head(cpu, 0x03b12e, 0, 0);
         if (cpu_read16(cpu, db, 0x2140) == 0xbbaau) break;
+        /* A read gives the SPC700 two or three cycles, and the driver looks
+         * at its ports once per timer tick: the original loop asks up to
+         * 17,000 times, at about 100 us each with the SPC700 on the ARM7.
+         * Give it half a millisecond between questions. It runs as long as
+         * before, and the wait costs little more than that time. */
+        g_apu_pace_cycles_estimate += SF_UP_WAIT;
     }
     SfUpPlan plan;
 #if defined(SF_HOST)
     RtlApuLock();
 #endif
     const bool walked = sf_up_walk((unsigned)(g_ram[0x1f63] | g_ram[0x1f64] << 8), &plan, true);
-    if (walked) sf_up_aram(0x14, (const uint8_t[]){ 0x00, 0x04 }, 2);  /* MOVW $14,YA at $0F0E */
+    /* MOVW $14,YA at $0F0E, or MOVW $00,YA in the boot ROM */
+    if (walked) sf_up_aram(boot_rom ? 0x00 : 0x14, (const uint8_t[]){ 0x00, 0x04 }, 2);
 #if defined(SF_HOST)
     dsp_invalidateSampleIdentities();
     RtlApuUnlock();
@@ -252,7 +264,14 @@ RecompReturn SfSpcUpload(CpuState *cpu, RecompCompiledEntry source)
         .expected_pc_low = 0x0edf, .expected_pc_high = 0x0ee5, .replacement_pc = 0x0f1b,
         .expected_aram_address = 0x0edf, .expected_aram_count = 7,
     };
-    if (!sf_up_rom(0x18, 0x8aff, swap.expected_aram, swap.expected_aram_count)) fail(13);
+    if (boot_rom) {
+        /* The boot ROM waits at $FFCF: CMP $F4,#$CC; BNE. It would end with
+         * JMP [$0000+X] to the entry, whose first bytes have just arrived. */
+        swap.expected_pc_low = 0xffcf;
+        swap.expected_pc_high = 0xffd3;
+        swap.replacement_pc = swap.expected_aram_address = 0x0400;
+    }
+    if (!sf_up_rom(0x18, boot_rom ? SF_UP_DRIVER : 0x8aff, swap.expected_aram, swap.expected_aram_count)) fail(13);
     SrSpcPcControlResult swapped = { .struct_size = SR_SPC_PC_CONTROL_RESULT_V2_SIZE };
     if (api->compare_exchange_spc_pc(RtlGameRunner(), &swap, &swapped) != SR_RESULT_OK ||
         !(swapped.flags & SR_SPC_PC_CONTROL_WRITTEN))

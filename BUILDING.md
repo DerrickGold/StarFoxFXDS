@@ -30,10 +30,12 @@ your game for private tests. `make run` builds it and launches the optional
 instrumented melonDS interpreter with stock memory. Set
 `MELONDS=/path/to/melonds-stock` to select that runner. A standard
 melonDS installation can open the debug file directly.
-The first upload can keep the top screen black for several seconds.
-[Fast boot](docs/CARTRIDGE.md#integrated-fast-boot) is enabled by default.
-It computes verified boot ROM handshakes and reserves 8 KiB of ARM7
-sample space for upload code. Use `FAST_BOOT=0` to restore the previous
+The top screen stays black for a few seconds at power-on.
+[Native uploads](docs/CARTRIDGE.md#planet-zoom-loading-and-the-checkpoint)
+(`UPLOAD=1`, the default) send the sound driver straight into sound memory.
+With `UPLOAD=0`, [fast boot](docs/CARTRIDGE.md#integrated-fast-boot)
+computes verified boot ROM handshakes instead and reserves 8 KiB of ARM7
+sample space for upload code. `FAST_BOOT=0` restores the previous
 single-byte handshake and decoded sample capacity.
 The lower panel reports guest video ticks. A complete 3D picture takes
 several ticks. Use Start during the opening to request the shorter route
@@ -76,7 +78,7 @@ The build prints the timing, renderer and upload switches before translation.
 | Super FX | `GSU_CLUSTERS`, `GSU_EDGE_LOCALS`, `GSU_BRANCHES`, `GSU_MASKS`, `GSU_LAYOUT` and `GSU_MATH` |
 | Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `TILT=1`, `CLIP_HEIGHT=1`, `HDMA_STABLE=1` and `POLYGONS=1` |
 | Game hooks | Guarded object contact checks (`CONTACT=1`) and native sound bank transfers (`UPLOAD=1`) |
-| Memory and boot | `FIT=1`, paged ROM, ARM7 audio and `FAST_BOOT=1` |
+| Memory and boot | `FIT=1`, paged ROM and ARM7 audio. `FAST_BOOT=1` with `UPLOAD=0` only |
 
 The [3D renderer](tools/gpu3d/README.md) draws supported shapes using the
 DS geometry engine. Textures use VRAM bank D, leaving bank C for the ARM7

@@ -1041,7 +1041,9 @@ The randomized full-interpreter comparison covered 706,585 bytes across
 18,839 of 18,840 bytes and compared each packet to individual beats.
 The host tests also passed with AddressSanitizer and UndefinedBehaviorSanitizer.
 
-The port enables `FAST_BOOT=1` in both Make targets. It sets
+The port enabled `FAST_BOOT=1` in both Make targets until 12-18. Since then
+`UPLOAD=1` sends the boot list natively and turns it off
+([loading](#planet-zoom-loading-and-the-checkpoint)). It sets
 `SNESDS_ARM7_IPL_HANDSHAKE=2` and `SNESDS_ARM7_UPLOAD_VRAM=1`.
 `FAST_BOOT=0` uses the previous single-byte handshake with the full
 sample cache. Both use `SNESDS_SPC_BATCHING=upload` and
@@ -2833,10 +2835,86 @@ tick they were asked for, and the longest wait was 90 ms, against 75 ms with
 live replies. That count is from an earlier build of this round, before a
 reset or upload also dropped old replies.
 
-The planet zoom before the briefing is the slowest part left. Its Super FX
-program, `$01:B807`, is still translated code, like `$01:840A`, `$01:CC59`
-and `$01:D68B`. The debriefing has no recorded route and was not measured.
+The planet zoom before the briefing was the slowest part left; the next
+section has it. The debriefing has no recorded route and was not measured.
 Sound was not listened to on hardware.
+
+### Planet zoom, loading and the checkpoint
+
+Measured 12-18 in the timed stock interpreter, the same recorded input on
+both cartridges. "Before" is the cartridge of the section above.
+
+- **The planets.** The Super FX programs of the map (`$01:B807`, `$01:CBF6`
+  and `$01:CC59`) are native now ([planet.h](../port/planet.h),
+  [results](../tools/gpu3d/README.md#the-planets-of-the-map)). The zoom runs
+  before every stop, so each level starts with it.
+- **The empty picture.** Clears and copies of the Super FX picture leave out
+  the rows that hold nothing
+  ([picture.h](../port/picture.h)).
+- **The checkpoint.** Most blocks only take their constant off the clock
+  budget. They no longer call the complete checkpoint
+  (`SR_DEFINE_COARSE_CLOCK_CHECKPOINT`). The port has its own list of
+  functions for the fast instruction memory ([itcm.txt](../port/itcm.txt)):
+  the pixel and copy helpers of the dropped programs made room for it.
+- **Waiting for the sound driver.** Most of a sound upload was not the
+  transfer. `$03:B12E` asks the driver whether it is ready, and each question
+  gave the SPC700 two or three cycles and cost about 0.1 ms: 10,355 and 17,359
+  questions in two uploads of the Corneria route. The wait now gives the
+  SPC700 half a millisecond per question ([upload.h](../port/upload.h)).
+- **The boot list.** The driver itself, 10 KB, now goes straight into sound
+  memory as well. `FAST_BOOT` has nothing left to speed up and is off with
+  `UPLOAD=1`, which gives the sample cache its 8 KB back.
+- **Three loops.** `$02:F15C` and `$03:CD2F` clear video memory lap by lap
+  before a change of scene (0.73 s and about 0.3 s) and `$1F:F52B` counts to
+  65,536 at power-on. Each now takes one step
+  ([loading.h](../port/loading.h)). On the host 1,299 of
+  1,300 ticks equal the original loops' in VRAM, colors, picture, board RAM
+  and registers. The other one is the tick that the count no longer needs.
+
+| Scene | Ticks | Before | After |
+| --- | --- | ---: | ---: |
+| Training, steering and firing | 1160-10400 | 56.84 | 58.32 |
+| The same, slow stretch | 4000-6000 | 54.01 | 56.44 |
+| The same, slow stretch | 8800-10400 | 53.49 | 55.84 |
+| Controls screen | 1100-1500 | 46.0 | 54.3 |
+| Planet zoom | 1960-2050 | 24.4 | 57.9 |
+| Corneria with its loading | 3600-4200 | 52.1 | 58.5 |
+
+| Loading, campaign route | Before | After |
+| --- | ---: | ---: |
+| Power-on to guest tick 12 | 9.76 s | 4.04 s |
+| All pauses over 60 ms up to tick 5800 | 20.3 s | 4.5 s |
+| Into Corneria, ticks 3647-3663 | 1.68 s | 0.40 s |
+| Second sound upload, ticks 4560-4565 | 1.34 s | 0.41 s |
+
+Final free heap went from 82,300 to 149,476 bytes. Memory was never what
+limited the uploads: the transfer is a copy from the ROM into sound memory,
+and the time went into questions. The longest pauses left are 0.87 s at
+power-on and 0.50 s before the controls screen.
+
+Sound memory was compared with the original transfer's on the host route.
+At the five ticks broken down by page (4, 7, 100, 700 and 1290), the
+differences lie in the driver's variables (pages 0 to 3), the echo buffer
+(`$2C00-$3BFF`) and page `$FE`, whose contents change while the driver runs.
+The uploaded program and music are equal. The notes played are not a match
+one for one: 249 of the original's 321 key-ons appear in the same order, and
+365 were played in all. Uploads end at other ticks, which shifts the music
+against the recorded input. That this explains every difference was not
+shown. Sound was not listened to on hardware.
+
+Training still drops to about 56 in its slow stretches. The game's own
+65816 code takes 8.9 of the 17.6 ms per tick there (profile of ticks
+4400-5600, one build earlier), spread over some 40 routines, none above
+6.2% of its blocks. `$01:840A` and `$01:D68B` are still translated
+Super FX programs. No recording reaches a stop that is not round or the
+debriefing, so the scaler was compared only with the original program.
+
+Paths not taken:
+
+- Keeping sound lists in the freed memory. One or two would fit, but
+  reading the ROM was 12 ms of an 8.5 s upload when it was profiled.
+- Running the game's hottest routines as direct or promoted code instead of
+  compact records. Measured earlier as no gain: they are limited by memory.
 
 ### Static callback coverage
 

@@ -16,7 +16,8 @@ export SNESDS_ARM7_CFLAGS="$upload -DSNESDS_ARM7_PACKET_BURST=1 -DSNESDS_ARM7_IN
 export SNESDS_TOOL="$PWD/build/tools/snesds"
 export SNESDS_CORE_LIB=build/core/libgame.a
 export SNESDS_PORT_DIR=port SNESDS_PORT_INC="-Ibuild/gen -Iport"
-export SNESDS_ITCM_LIST="$SNESDS_ROOT/itcm_runtime.txt,$SNESDS_ROOT/itcm_compact.txt,$SNESDS_ROOT/itcm_superfx.txt"
+if [ "${GPU3D:-0}" = 1 ]; then superfx=port/itcm.txt; else superfx="$SNESDS_ROOT/itcm_superfx.txt"; fi
+export SNESDS_ITCM_LIST="$SNESDS_ROOT/itcm_runtime.txt,$SNESDS_ROOT/itcm_compact.txt,$superfx"
 # The execution_checkpoint scheduler needs the full block callback. Keep it
 # enabled independently of CPU trace recording and generated function names.
 export SNESDS_RUNTIME_DEFS="$SNESDS_RUNTIME_DEFS \

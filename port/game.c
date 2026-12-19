@@ -155,6 +155,7 @@ static void suspend(void *context)
 #if SF_UPLOAD
 #include "upload.h"
 #endif
+#include "loading.h"
 
 static void interrupt(uint32_t vector)
 {
@@ -192,12 +193,13 @@ static void interrupt(uint32_t vector)
 enum { kSyncWait = 0x7e4efd, kDeferredWait = 0x7e4f3a, kLineWait = 0x03bd97 };
 #define SF_IPL_SITES(X) X(0x03b15e) X(0x03b226)
 #define SF_SYNC_SITES(X) X(0x1ff524) X(0x1ff532)
-#define SF_DELAY_SITES(X) X(0x1ff52b)
+#define SF_DELAY_SITES(X) X(SF_DELAY_LOOP)
+#define SF_CLEAR_SITES(X) X(SF_CLEAR_LOOP) X(SF_CLEAR_BYTES_LOOP)
 #define MARK_SITE(addr) [(addr) & 255] = 1,
 static const uint8_t scheduled[256] SNESRECOMP_HOT_DATA = {
     MARK_SITE(kSyncWait) MARK_SITE(kDeferredWait) MARK_SITE(kLineWait)
     SF_IPL_SITES(MARK_SITE)
-    SF_SYNC_SITES(MARK_SITE) SF_DELAY_SITES(MARK_SITE)
+    SF_SYNC_SITES(MARK_SITE) SF_DELAY_SITES(MARK_SITE) SF_CLEAR_SITES(MARK_SITE)
 };
 #undef MARK_SITE
 
@@ -295,7 +297,13 @@ static void checkpoint(CpuState *cpu, uint32_t pc)
             break;
         SF_DELAY_SITES(SITE)
             /* Let the SPC initialize between reset tokens. */
-            if (!(cpu->X & 0x1fff)) cpu_yield_execution(suspend, NULL);
+            if (!(cpu->X & (SF_DELAY_LAPS - 1u))) {
+                cpu_yield_execution(suspend, NULL);
+                sf_delay_loop(cpu);
+            }
+            break;
+        SF_CLEAR_SITES(SITE)
+            sf_clear_loop(cpu);
             break;
         }
     }
@@ -374,7 +382,15 @@ static inline bool try_checkpoint(const CpuState *cpu, uint32_t token)
     return true;
 }
 
+#if SF_COARSE
+/* Every way out of the armed state settles the budget: suspend(), the
+ * interrupt handlers (enter_handler), DMA, grants and polls. */
+SR_DEFINE_COARSE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint, pending.token, coarse.left, scheduled,
+    (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) == pending.charge,
+    *coarse.counter += coarse.start - coarse.left; coarse.start = coarse.left)
+#else
 SR_DEFINE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint)
+#endif
 #if SF_ARM_CHECKPOINT
 #pragma GCC pop_options
 #endif
@@ -553,6 +569,7 @@ static bool boot(void)
     cpu_state_init(&g_cpu, g_ram);
 #if SF_GPU3D
     sf_g3_textures(&gsu);
+    sf_pic_start(&gsu);
 #endif
     const SrEventSubscription events = {
         .struct_size = SR_EVENT_SUBSCRIPTION_V2_SIZE,

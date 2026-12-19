@@ -17,6 +17,10 @@ static bool estimate_pending(const PendingBlock *, uint32_t, uint32_t *)
     __attribute__((section(".itcm.estimate_pending"), long_call, noinline, target("arm"), optimize("O2")));
 void cpu_trace_block_clocked(CpuState *, uint32_t)
     __attribute__((section(".itcm.cpu_trace_block_clocked"), long_call));
+#if SF_COARSE
+void sr_clock_checkpoint_try(CpuState *, uint32_t)
+    __attribute__((section(".itcm.sr_clock_checkpoint_try"), long_call, noinline));
+#endif
 #endif
 #include "sf_clocks.h"
 #include "snes/dma.h"
@@ -29,12 +33,18 @@ void cpu_trace_block_clocked(CpuState *, uint32_t)
 
 extern Snes *g_snes;
 
-/* The entry and retirement callbacks run for every CPU block. Keep the
- * less frequent grant code in normal text. The fit pass sees these
- * sections in its trial link before placing any extra functions. */
+/* The entry and retirement callbacks run for every CPU block. The fit pass
+ * sees these sections in its trial link before placing any extra functions.
+ * With the shapes drawn natively (GPU3D=1) the Super FX pixel helpers leave
+ * this memory (tools/env.sh), and the grant code has room here too. */
 #if defined(SF_CLOCK_ITCM) && SF_CLOCK_ITCM && !SNESDS_ITCM_EXECUTOR
 static void checkpoint(CpuState *, uint32_t) __attribute__((section(".itcm.checkpoint"), long_call));
 static void retire_block(uint32_t) __attribute__((section(".itcm.retire_block"), long_call));
+#if SF_GPU3D
+static void run_grant(unsigned, bool, bool, bool) __attribute__((section(".itcm.run_grant"), long_call));
+static void coarse_arm(void) __attribute__((section(".itcm.coarse_arm"), long_call));
+static void interrupt(uint32_t) __attribute__((section(".itcm.interrupt"), long_call));
+#endif
 #endif
 
 /* A pending charge matches GO directly. Neither EMPTY nor an asserted
@@ -59,6 +69,9 @@ static void current_block(void) {
 
 static void clock_dma(unsigned channel, const DmaChannel *c) {
     (void)channel;
+#if SF_GPU3D && defined(SF_HOST)
+    if (!c->fromB) sf_pic_check(&gsu, (uint32_t)c->aBank << 16 | c->aAdr, c->size);
+#endif
     coarse_settle();
     if (!(gsu.sfr & SR_GSU_GO)) {
         deadline.limit = 0;
@@ -214,6 +227,7 @@ static void timed_checkpoint(CpuState *cpu, uint32_t pc, bool polling, bool sync
 static void coarse_arm(void) {
     coarse_settle();
     if (inside_irq || g_fail || gsu.fault || pending.charge == EMPTY_BLOCK ||
+        (g_sr_runner_event_mask & SR_EVENT_MASK_EXECUTION_BLOCK) ||
         (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) != pending.charge)
         return;
     const unsigned pace = pending.charge ? current_pace() : 0u;
