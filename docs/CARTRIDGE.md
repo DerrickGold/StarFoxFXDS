@@ -2714,12 +2714,60 @@ input, 167 pictures between ticks 1490 and 2238, in lines:
 The means include pictures where the match failed because the ship covered the
 strip, the picture was between two updates, or the original flashed (below).
 The sides remain off by up to half the tilt because the DS shows the horizon
-level. A real tilt needs BG2 on the DS's affine background with 8 bpp tiles
-and its own map. That has not been tried.
+level. The next section replaces this with a real tilt.
 
 In the same flight the original tints the whole screen cyan. The tint was
 already strong at tick 1740 and still fading at 1824. The DS does not show
 it: uniform fixed-colour adds are only mapped for Mode 1. Not fixed here.
+
+### Background tilt while banking
+
+`TILT=1`, on by default, tilts the mountains and ground with the ship. It sets
+`SNESDS_VIDEO_MODE2_TILT` in snesrecomp-nds, which shows BG2 on the DS's
+affine background (DS BG3 in DS mode 3). `TILT=0` restores the level
+background above.
+
+The original turns BG2 with two shears. The BG3 table steps the height of
+every 8 pixel column, by up to 31 lines across the screen. HDMA steps the
+horizontal scroll by one pixel every 20 to 45 lines, up to 9 pixels down the
+screen. Both are straight lines within a pixel, so one affine matrix holds
+them and no HBlank DMA is needed. BG2 uses 149 tiles in flight, and no tile
+appears in two palettes.
+
+Training with scripted input, every third DS picture outside the cyan flash,
+against the best matching original picture of the 40 ticks before. Errors in
+lines:
+
+| Measure | Level background | Tilt |
+| --- | ---: | ---: |
+| Tilt error, left side: mean / largest | 4.5 / 11 | 0.35 / 2 |
+| Tilt error, right side: mean / largest | 5.0 / 14 | 0.37 / 3 |
+| Height error, left strip: median / mean | 4 / 5.3 | 0 / 1.9 |
+| Height error, middle strip: median / mean | 1 / 1.6 | 0 / 1.5 |
+| Height error, right strip: median / mean | 5 / 5.4 | 0 / 1.5 |
+
+The tilt error is a side strip's height error less the middle strip's. The
+height errors that remain are equal in all three strips: the two flights are
+at slightly different moments of the ship's climb. From one picture to the
+next the background moves at most 6 lines on the DS and 7 in the original, so
+the tilt does not jump when it starts, ends or crosses zero. Sampled at every
+guest tick, no banked frame was shown level, in Training or in a Corneria
+flight that followed the map and briefing.
+
+Cost, in the 4 MiB timed interpreter over ticks 1160 to 2030:
+
+| Training run | Level background | Tilt |
+| --- | ---: | ---: |
+| No input | 50.79 FPS | 50.48 FPS |
+| Scripted input | 45.09 FPS | 44.90 FPS |
+| Free heap after boot | 53,468 bytes | 48,668 bytes |
+
+The same change fixes the message box. It sat 17 lines too low while the 3D
+layer was on, which cut off its third line of text.
+
+Differences that remain: the original moves whole 8 pixel columns and leaves
+the leftmost one untilted, while the DS slopes smoothly. Not yet checked on a
+physical DS.
 
 ### Idle audio and the shared bus
 

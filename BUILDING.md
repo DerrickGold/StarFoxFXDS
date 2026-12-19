@@ -74,7 +74,7 @@ The build prints the timing, renderer and upload switches before translation.
 | --- | --- |
 | CPU | Compact `-O1`, packed runs, relocated loops, `CLOCKS=1`, `CLOCK_LOOPS=1` and `COARSE=1` |
 | Super FX | `GSU_CLUSTERS`, `GSU_EDGE_LOCALS`, `GSU_BRANCHES`, `GSU_MASKS`, `GSU_LAYOUT` and `GSU_MATH` |
-| Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `CLIP_HEIGHT=1`, `HDMA_STABLE=1` and `POLYGONS=1` |
+| Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `TILT=1`, `CLIP_HEIGHT=1`, `HDMA_STABLE=1` and `POLYGONS=1` |
 | Game hooks | Guarded object contact checks (`CONTACT=1`) and native sound bank transfers (`UPLOAD=1`) |
 | Memory and boot | `FIT=1`, paged ROM, ARM7 audio and `FAST_BOOT=1` |
 

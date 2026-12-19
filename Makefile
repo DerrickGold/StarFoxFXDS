@@ -47,9 +47,11 @@ GPU3D_TEXTURES ?= 1
 AUDIO_STATS ?= 0
 UPLOAD ?= $(clock_fast)
 PRESENT ?= $(PERFORMANCE)
+# Tilts the background with the ship. 0 shows it level at its middle height.
+TILT ?= $(PERFORMANCE)
 COARSE ?= $(if $(filter 1,$(CLOCK_WINDOWS)),0,$(clock_fast))
 MELONDS ?= $(or $(wildcard ../melonDS-bigram/build-core/melonds-stock),melonds-stock)
-export ROM JOBS MELONDS GUEST_OPT FIT FAST_BOOT POLYGONS CAMERA_PROBE GPU_BOUND CLOCKS CLOCK_LOOPS CLOCK_WINDOWS CLIP_HEIGHT GSU_CLUSTERS GSU_EDGE_LOCALS GSU_CYCLES GSU_BRANCHES GSU_MASKS GSU_LAYOUT GSU_MATH GSU_GUARDED HDMA_STABLE GPU3D GPU3D_PACE GPU3D_TEXTURES CONTACT AUDIO_STATS UPLOAD PRESENT COARSE
+export ROM JOBS MELONDS GUEST_OPT FIT FAST_BOOT POLYGONS CAMERA_PROBE GPU_BOUND CLOCKS CLOCK_LOOPS CLOCK_WINDOWS CLIP_HEIGHT GSU_CLUSTERS GSU_EDGE_LOCALS GSU_CYCLES GSU_BRANCHES GSU_MASKS GSU_LAYOUT GSU_MATH GSU_GUARDED HDMA_STABLE GPU3D GPU3D_PACE GPU3D_TEXTURES CONTACT AUDIO_STATS UPLOAD PRESENT TILT COARSE
 
 .PHONY: all debug release regen run clean help
 .NOTPARALLEL:
@@ -86,13 +88,14 @@ help:
 	@echo 'CAMERA_PROBE=1 with debug measures hidden camera-space GPU lists and keeps normal rendering'
 	@echo 'GPU_BOUND=1 with debug drops polygon hook pixels, =2 also the picture upload: bounds, never correct'
 	@echo 'Active clock settings: CLOCKS=$(CLOCKS) CLOCK_LOOPS=$(CLOCK_LOOPS) COARSE=$(COARSE) CONTACT=$(CONTACT) UPLOAD=$(UPLOAD)'
-	@echo 'Active video settings: GPU3D=$(GPU3D) GPU3D_TEXTURES=$(GPU3D_TEXTURES) PRESENT=$(PRESENT) CLIP_HEIGHT=$(CLIP_HEIGHT) HDMA_STABLE=$(HDMA_STABLE)'
+	@echo 'Active video settings: GPU3D=$(GPU3D) GPU3D_TEXTURES=$(GPU3D_TEXTURES) PRESENT=$(PRESENT) TILT=$(TILT) CLIP_HEIGHT=$(CLIP_HEIGHT) HDMA_STABLE=$(HDMA_STABLE)'
 	@echo 'Active GSU settings: GSU_CLUSTERS=$(GSU_CLUSTERS) GSU_EDGE_LOCALS=$(GSU_EDGE_LOCALS) GSU_BRANCHES=$(GSU_BRANCHES) GSU_MASKS=$(GSU_MASKS) GSU_LAYOUT=$(GSU_LAYOUT) GSU_MATH=$(GSU_MATH)'
 	@echo 'GPU3D=0 restores the Super FX software renderer (see tools/gpu3d/README.md)'
 	@echo 'GPU3D_PACE=oracle with debug replays host-recorded Super FX durations (measurement only)'
 	@echo 'GPU3D_TEXTURES=0 keeps the 256 KiB ARM7 sample cache: billboards and textured faces fall back to the Super FX'
 	@echo 'AUDIO_STATS=1 with debug adds ARM7 sample cache and load counters (measurement only)'
 	@echo 'PRESENT=1 publishes a DS frame only when the picture changes, capped at the SNES frame rate (tools/gpu3d/README.md)'
+	@echo 'TILT=1 tilts the background while the ship banks. 0 keeps it level (docs/CARTRIDGE.md)'
 	@echo 'COARSE=1 with CLOCKS=1 charges each CPU block a constant and settles the clock only before device access (port/schedule.h)'
 	@echo 'CONTACT=1 runs object contact checks ($$7E:4FAD, $$7E:52C4) natively when no event can fall inside (port/contact.h)'
 	@echo 'UPLOAD=1 writes SPC sound uploads ($$03:B109) straight to ARAM (port/upload.h, needs CLOCKS=1)'

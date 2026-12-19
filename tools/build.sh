@@ -75,6 +75,8 @@ esac
 # shows nothing new is not converted or published, and guest frames are
 # capped at the SNES rate. DS-only: the host replays are unchanged.
 case "${PRESENT:-0}" in 0|1) ;; *) echo "Expected PRESENT=0 or 1." >&2; exit 2 ;; esac
+# Background tilt (snesrecomp-nds SNESDS_VIDEO_MODE2_TILT): DS only as well.
+case "${TILT:-0}" in 0|1) ;; *) echo "Expected TILT=0 or 1." >&2; exit 2 ;; esac
 case "${DISCOVERY:-0}" in
     0|1) ;;
     *) echo "Expected DISCOVERY=0 or 1." >&2; exit 2 ;;
@@ -139,7 +141,7 @@ run() {
     }
 }
 
-stage "CLOCKS=$CLOCKS COARSE=$COARSE GPU3D=$GPU3D PRESENT=$PRESENT CONTACT=$CONTACT UPLOAD=$UPLOAD DISCOVERY=$DISCOVERY"
+stage "CLOCKS=$CLOCKS COARSE=$COARSE GPU3D=$GPU3D PRESENT=$PRESENT TILT=${TILT:-0} CONTACT=$CONTACT UPLOAD=$UPLOAD DISCOVERY=$DISCOVERY"
 stage "Translating Super FX code"
 run go -C snesrecomp-go build -o "$PWD/build/tools/v2regen" ./cmd/v2regen
 set --
@@ -272,6 +274,7 @@ run sh "$SNESDS_ROOT/tools/build_arm7.sh"
 # The optional clock index shares the stock memory budget with general
 # ROM pages. Keep the same audio ring, GSU RAM and stack allocations.
 if [ "${GPU3D:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_3D_LAYER=1"; fi
+if [ "${TILT:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_VIDEO_MODE2_TILT=1"; fi
 if [ "${PRESENT:-0}" = 1 ]; then
     export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_PRESENT_ON_CHANGE=1"
     export SNESDS_PORT_DEFS="${SNESDS_PORT_DEFS:-} -DSF_PRESENT=1"
