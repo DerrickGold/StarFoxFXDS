@@ -1,19 +1,28 @@
 # StarFoxDS
 
-Play *Star Fox* on an original Nintendo DS or DS Lite. This experimental
-port runs in **4 MiB of RAM** and uses the DS 3D engine to draw flight
-scenes. Bring a DLDI-capable flashcart and your own US revision 2 SNES dump.
+StarFoxDS is a **proof-of-concept demo** for the original Nintendo DS and
+DS Lite. It demonstrates *Star Fox* running in 4 MiB of RAM with hardware
+3D rendering. The port needs substantial work before it can support
+reliable gameplay.
 
-[Download v0.1.0](https://github.com/DerrickGold/StarFoxFXDS/releases/tag/v0.1.0) · [Release notes](RELEASE.md) · [Build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/main/BUILDING.md)
+> [!WARNING]
+> **Known crash on real hardware.** In one test on a physical DS, Training
+> ran at **46–50 FPS** and crashed after **about 15 seconds**.
+> The roughly 58 FPS shown in the screenshots came from a different scene
+> in the melonDS emulator.
+
+[Download the v0.1.0 demo](https://github.com/DerrickGold/StarFoxFXDS/releases/tag/v0.1.0) · [Release notes](RELEASE.md) · [Build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/main/BUILDING.md)
 
 | Title | Mission map | Corneria |
 |:---:|:---:|:---:|
 | ![Title screen with the Start prompt](screenshots/title.png) | ![Mission map showing the route from Corneria](screenshots/map.png) | ![Flying over Corneria in pursuit of two targets](screenshots/corneria.png) |
 
-These are native 256 × 192 captures from the release cartridge in melonDS.
-[See both screens during flight](screenshots/both-screens.png) for the performance panel.
+These are 256 × 192 captures from melonDS. In the
+[dual-screen Corneria capture](screenshots/both-screens.png), the panel
+reports 58.4 emulated video ticks per second (`FPS`) and 14.9 displayed
+pictures per second (`Shown`).
 
-## Play on a DS
+## Try the demo on a DS
 
 1. Extract **`StarFoxDS-v0.1.0.zip`** and copy **`StarFoxDS.nds`** to your flashcart.
 2. Name your own headerless US revision 2 dump **`sf.sfc`** and put it beside the NDS file. The archive excludes the SNES ROM.
@@ -45,9 +54,9 @@ Renaming a different revision will still fail the check.
 ## What to expect
 
 - **Tested route** includes the title, mission map and early Corneria flight in the stock-memory melonDS interpreter using an emulated flashcart.
-- **Speed** varies with the scene. A 225-update flight took 15.82 seconds against 14.98 seconds in the original, about 95% of original speed. This excludes loading and the approach. The lower screen counts video ticks separately from new 3D pictures.
+- **Emulator timing** for 225 Corneria updates was 15.82 seconds in melonDS versus 14.98 seconds on the SNES reference. The comparison excludes loading and the approach. It covers only that stretch of Corneria.
 - **Graphics** can differ from the SNES in polygon edges, transparency, dithering and timing. The 3D renderer uses the Super FX path for unsupported scenes.
-- **Coverage** is incomplete. Later missions, a full playthrough and sustained performance on physical hardware still need testing.
+- **Stability** remains a work in progress. The cause of the Training crash is unknown. Later missions and a full playthrough remain unverified.
 
 When [reporting an issue](https://github.com/DerrickGold/StarFoxFXDS/issues),
 include the mission, console, flashcart or emulator, and a photo of both

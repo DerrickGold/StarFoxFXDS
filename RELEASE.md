@@ -1,8 +1,14 @@
 # StarFoxDS v0.1.0
 
-The first experimental release for the original Nintendo DS and DS Lite
-runs in 4 MiB of RAM. It uses hardware 3D rendering for supported scenes,
-ARM7 audio and an external SNES cartridge image.
+This **proof-of-concept demo** runs in 4 MiB of RAM on the original
+Nintendo DS and DS Lite. It needs substantial work before it can support
+reliable gameplay.
+
+> [!WARNING]
+> **Known crash on real hardware.** In one test on a physical DS, Training
+> ran at **46–50 FPS** and crashed after **about 15 seconds**.
+> The roughly 58 FPS shown in the screenshots came from a different scene
+> in the melonDS emulator.
 
 ## Installation
 
@@ -21,12 +27,12 @@ extracted cartridge. With all three files in one folder, run
 
 ## Test coverage and known issues
 
-The release loaded from a virtual FAT card in the 4 MiB melonDS interpreter
-and reached Corneria through the title and map. The first 225 flight
-updates took 15.82 seconds, about 95% of the original speed for that
-window. Initial loading and the approach are excluded.
+The 4 MiB melonDS interpreter loaded the demo from a virtual FAT card
+and reached Corneria through the title and map. In the emulator, 225
+Corneria updates took 15.82 seconds versus 14.98 seconds in the SNES
+reference. This measurement excludes loading and the approach.
 
-The DS 3D renderer approximates some effects. The flight passed the
-runtime fault checks, but the full SNES picture and frame timing comparisons
-still differ. Later missions and real flashcart performance are unverified.
+The DS 3D renderer approximates some effects. The Corneria emulator run
+passed its runtime fault checks, but picture and frame timing differences
+remain. The cause of the Training crash on hardware is still unknown.
 Please report the mission and hardware or emulator details with any issues.
