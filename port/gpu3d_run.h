@@ -1,7 +1,7 @@
 /* GPU3D prototype (make GPU3D=1, off by default). Included once by the
  * game adapter. From power-on, every launch of the Super FX shape
  * renderer at $01:AC1D runs the native renderer (gpu3d.h) instead of the
- * GSU program when it can. The launch keeps its place in the schedule: it
+ * GSU program, which the cartridge does not hold. The launch keeps its place in the schedule: it
  * retires a number of Super FX instructions chosen by the pace, then
  * stops with the renderer's guest-visible RAM results in place. The scene
  * goes to the DS geometry engine at the picture flip (the page swap), or
@@ -18,20 +18,16 @@
  * debug-only measurement aid, replays the instruction count of each
  * launch recorded by the host probe for the Corneria flight replay.
  *
- * A launch the prototype cannot translate runs the GSU program, and its
- * picture is shown on BG1 with the 3D layer off. So does a launch while
- * the screen is not in mode 1 or 2 or the picture is not the usual
- * 224x192 4bpp one at $2C00, and any picture flip that no launch of
- * $01:AC1D drew (another Super FX program's picture). The layer is also
- * off while the screen is in another mode (the map, the briefing).
+ * The 3D layer is off after a picture flip that no launch of $01:AC1D
+ * drew (another Super FX program's picture on BG1) and while the screen
+ * is in a mode other than 1 or 2 (the map, the briefing).
  *
  * Textures (explosions, sparks): at boot the four texture sheets are
  * decoded from the ROM into DS VRAM bank D, the 3D texture slot the
  * library lends with SNESDS_3D_TEXTURES (the ARM7 sample cache keeps bank
  * C). Textured faces and billboards draw as 16-colour textures whose
  * palette is CGRAM palette 7 at the flip, like the flat colours, staged
- * into texture palette memory (bank G) for the next VBlank. If the sheets
- * are not there, such launches fall back to the GSU program. */
+ * into texture palette memory (bank G) for the next VBlank. */
 #ifndef STARFOXDS_GPU3D_RUN_H
 #define STARFOXDS_GPU3D_RUN_H
 
@@ -47,9 +43,11 @@
 #pragma GCC target("arm")
 #pragma GCC optimize("O2")
 #include "gpu3d.h"
+#include "text.h"
 #pragma GCC pop_options
 #else
 #include "gpu3d.h"
+#include "text.h"
 #endif
 #if SF_GPU3D_ORACLE
 #include "sf_gpu3d_oracle.h"
@@ -82,26 +80,30 @@ void SnesDs_VideoHwRequestPresent(void);
 
 /* Readable with melonds-stock --dump, like g_sf. */
 volatile struct {
-    uint32_t launches, native, fallbacks, fail_bits, flips, submitted, hidden_flips;
+    uint32_t launches, native, incomplete, skipped, fail_bits, flips, submitted;
     uint32_t prims, peak_prims, peak_words, billboards, textured;
     uint32_t render_ticks, peak_render_ticks, submit_ticks, peak_submit_ticks, owed, modelled;
-    uint32_t early_swaps, screen_fallbacks, foreign_flips;
+    uint32_t early_swaps, odd_screens, foreign_flips;
     /* Drawn billboards and textured faces, texture palette uploads and
      * scenes that kept an older palette (staging full). */
     uint32_t sprites, texfaces, palettes, palette_misses;
+    uint32_t texts;  /* message text programs run natively */
 } g_sf_gpu3d __attribute__((used));
 
-static G3Scene sf_g3_scene;
+/* Scenes drawn and not sent yet, oldest first. Sending one while the swap of
+ * the picture before it waits for a VBlank would block the CPU until then,
+ * so a scene is sent at its own flip and the next one uses the other buffer. */
+static G3Scene sf_g3_scenes[2];
 static struct {
     uint32_t ordinal, remaining;
-    /* pending: a native scene in sf_g3_scene not sent yet. waiting: sent
-     * geometry whose swap is not queued yet. */
-    bool enabled, active, real, layer_on, pending, waiting;
+    bool enabled, active, layer_on;
+    uint8_t next, pending;  /* the buffer to draw into, finished scenes */
     int8_t due;  /* a flip seen after a scanout, applied at the next call */
     uint16_t page;
-    /* fin: the latest finished launch, native or not. ready: the one the
-     * guest handed over at phase 6 ($18), which the next flip shows. */
-    struct { bool native, valid; } fin, ready;
+    /* fin: a launch has finished. ready: the one the guest handed over at
+     * phase 6 ($18), which the next flip shows. */
+    bool fin, ready;
+    bool text;  /* the active program is message text */
 } sf_g3;
 
 static uint32_t sf_g3_model(const G3Scene *s)
@@ -109,17 +111,8 @@ static uint32_t sf_g3_model(const G3Scene *s)
     /* Fitted to every native launch of two host replays from power-on
      * (tools/gpu3d/README.md). */
     return 42270u + 187u * s->vertices + 383u * s->faces + 627u * s->lines + s->area * 277u / 128u +
-           51u * s->rows + 4975u * s->culled + 2900u * s->flown + (s->stars_ran ? 9796u : 0u);
-}
-
-static bool sf_g3_wanted(void)
-{
-#if SF_GPU3D_ORACLE
-    return sf_g3.ordinal >= SF_GPU3D_ORACLE_FIRST &&
-           sf_g3.ordinal - SF_GPU3D_ORACLE_FIRST < sizeof sf_gpu3d_oracle / sizeof *sf_gpu3d_oracle;
-#else
-    return true;
-#endif
+           51u * s->rows + 4975u * s->culled + 2900u * s->flown + (s->stars_ran ? 9796u : 0u) +
+           s->extra;
 }
 
 /* The picture the game shows on BG1: 224x192, 4bpp, at $2C00, in a mode
@@ -153,6 +146,10 @@ static void sf_g3_log(const G3Scene *s, bool native)
 static void sf_g3_submit(const G3Scene *s);
 #endif
 
+/* Texture memory after the sheets, and texture palette memory after the
+ * ring of sf_g3_palette. */
+enum { SF_G3_PALETTES = 16, SF_G3_FONT_AT = G3_SHEETS * 16384, SF_G3_INK_AT = SF_G3_PALETTES * 32 };
+
 /* At boot, before any scene: the four sheets into texture memory. Each
  * takes 16 KiB (256 x 128 texels, 4 bits), sheet k at k * 16 KiB. */
 static void sf_g3_textures(const SrGsu *g)
@@ -161,7 +158,7 @@ static void sf_g3_textures(const SrGsu *g)
     (void)g;
     g3_textures = true;
 #elif !SNESDS_3D_TEXTURES
-    (void)g;  /* GPU3D_TEXTURES=0: no texture memory, textured launches fall back */
+    (void)g;  /* GPU3D_TEXTURES=0: no texture memory, no textured objects */
 #else
     uint32_t low[32], high[32];
     for (unsigned bank = 0; bank < 2; ++bank)
@@ -172,50 +169,45 @@ static void sf_g3_textures(const SrGsu *g)
                 !SnesDs_VideoHwWrite3dMemory(0, (2u * bank + 1u) * 16384u + at, high, sizeof high))
                 return;
         }
+    /* The font after the sheets, with one ink that the text colors. */
+    for (unsigned row = 0; row < G3_GLYPH_ROWS; ++row)
+        if (!g3_glyph_row(g, row, low) ||
+            !SnesDs_VideoHwWrite3dMemory(0, SF_G3_FONT_AT + row * 64u, low, 64u))
+            return;
+    const uint32_t ink[2] = {0x7fffu << 16, 0};
+    if (!SnesDs_VideoHwWrite3dMemory(1, SF_G3_INK_AT, ink, sizeof ink)) return;
     g3_textures = true;
 #endif
 }
 
-/* Send the pending scene to the geometry engine. Its swap waits for the
- * picture flip. */
+/* Send the oldest scene to the geometry engine. */
 static void sf_g3_send(void)
 {
 #if !defined(SF_HOST)
     /* A swap queued at an earlier flip and not yet published goes first. */
     SnesDs_VideoHwIssue3dSwap();
-    if (sf_g3.waiting) glFlush(GL_TRANS_MANUALSORT);  /* never flipped: show it now */
-    sf_g3_submit(&sf_g3_scene);
+    sf_g3_submit(&sf_g3_scenes[(sf_g3.next - sf_g3.pending) & 1u]);
 #endif
-    if (sf_g3.waiting) ++g_sf_gpu3d.early_swaps;
-    sf_g3.waiting = true;
-    sf_g3.pending = false;
+    --sf_g3.pending;
 }
 
-static void sf_g3_finished(bool native)
-{
-    sf_g3.fin.native = native;
-    sf_g3.fin.valid = true;
-}
-
-/* A launch at $01:AC1D. Returns true when the native scene replaces it. */
-static bool sf_g3_launch(SrGsu *g)
+/* A launch at $01:AC1D. The cartridge does not hold that program. */
+static void sf_g3_launch(SrGsu *g)
 {
     ++sf_g3.ordinal;
-    if (!sf_g3_wanted()) return false;
     sf_g3.enabled = true;
     ++g_sf_gpu3d.launches;
-    G3Scene *s = &sf_g3_scene;
     /* The picture flip that shows the previous scene often comes in the
-     * same tick as this launch, which reuses sf_g3_scene: send it first. */
-    if (sf_g3.pending) sf_g3_send();
-    if (!sf_g3_screen_ok(g)) {
-        ++g_sf_gpu3d.fallbacks;
-        ++g_sf_gpu3d.screen_fallbacks;
-        g_sf_gpu3d.fail_bits |= G3_FAIL_SCREEN;
-        s->fail = G3_FAIL_SCREEN;
-        sf_g3_log(s, false);
-        return false;
+     * same tick as this launch. Two without a flip: show the older now. */
+    if (sf_g3.pending == 2) {
+        sf_g3_send();
+#if !defined(SF_HOST)
+        glFlush(GL_TRANS_MANUALSORT);
+#endif
+        ++g_sf_gpu3d.early_swaps;
     }
+    G3Scene *s = &sf_g3_scenes[sf_g3.next];
+    if (!sf_g3_screen_ok(g)) ++g_sf_gpu3d.odd_screens;
 #if !defined(SF_HOST)
     const u32 start = SnesDs_Clock();
 #endif
@@ -227,14 +219,15 @@ static bool sf_g3_launch(SrGsu *g)
 #endif
     sf_g3_log(s, ok);
     if (!ok) {
-        ++g_sf_gpu3d.fallbacks;
+        ++g_sf_gpu3d.incomplete;
+        g_sf_gpu3d.skipped += s->skipped;
         g_sf_gpu3d.fail_bits |= s->fail;
-        return false;
     }
-#if SF_GPU3D_ORACLE
-    sf_g3.remaining = sf_gpu3d_oracle[sf_g3.ordinal - SF_GPU3D_ORACLE_FIRST];
-#else
     sf_g3.remaining = sf_g3_model(s);
+#if SF_GPU3D_ORACLE
+    if (sf_g3.ordinal >= SF_GPU3D_ORACLE_FIRST &&
+        sf_g3.ordinal - SF_GPU3D_ORACLE_FIRST < sizeof sf_gpu3d_oracle / sizeof *sf_gpu3d_oracle)
+        sf_g3.remaining = sf_gpu3d_oracle[sf_g3.ordinal - SF_GPU3D_ORACLE_FIRST];
 #endif
     if (!sf_g3.remaining) sf_g3.remaining = 1;
     g_sf_gpu3d.owed += sf_g3.remaining;
@@ -246,15 +239,15 @@ static bool sf_g3_launch(SrGsu *g)
     g_sf_gpu3d.texfaces += s->texfaces;
     if (s->prims > g_sf_gpu3d.peak_prims) g_sf_gpu3d.peak_prims = s->prims;
     if (s->words > g_sf_gpu3d.peak_words) g_sf_gpu3d.peak_words = s->words;
-    return true;
 }
 
 /* The STOP at $01:AC95, with the state the program leaves there. */
 static void sf_g3_stop(SrGsu *g)
 {
-    const G3Scene *s = &sf_g3_scene;
+    const G3Scene *s = &sf_g3_scenes[sf_g3.next];
     gpu3d_commit(g, s);
-    sf_g3.pending = true;  /* submitted at its flip */
+    sf_g3.next ^= 1u;
+    ++sf_g3.pending;  /* sent at its flip */
     g->pc = 0x01ac96;
     g->r[15] = 0xac97;
     g->sfr = (uint16_t)((g->sfr & (SR_GSU_GO | SR_GSU_IRQ)) | SR_GSU_Z);
@@ -263,7 +256,17 @@ static void sf_g3_stop(SrGsu *g)
     if (s->particles) g->rombr = 0x14;
     sr_gsu_stop(g);
     sf_g3.active = false;
-    sf_g3_finished(true);
+    sf_g3.fin = true;
+}
+
+/* The STOP at $01:B602, after the message text of port/text.h. */
+static void sf_g3_text_stop(SrGsu *g)
+{
+    g->pc = 0x01b603;
+    g->r[15] = 0xb604;
+    g->sfr = (uint16_t)((g->sfr & (SR_GSU_GO | SR_GSU_IRQ)) | SR_GSU_Z);
+    sr_gsu_stop(g);
+    sf_g3.active = sf_g3.text = false;
 }
 
 /* In place of sr_gsu_step at the scheduler's call sites. */
@@ -274,25 +277,29 @@ static unsigned sf_gsu_step(SrGsu *g, unsigned budget)
         const unsigned n = budget < sf_g3.remaining ? budget : sf_g3.remaining;
         g->instructions += n;
         sf_g3.remaining -= n;
-        if (!sf_g3.remaining) sf_g3_stop(g);
+        if (!sf_g3.remaining) {
+            if (sf_g3.text) sf_g3_text_stop(g);
+            else sf_g3_stop(g);
+        }
         return n;
     }
-    if (budget && g->starting && g->pc == 0x01ac1d && (g->sfr & SR_GSU_GO) &&
-        (g->scmr & SR_GSU_RON) && !g->fault) {
-        if (sf_g3_launch(g)) {
-            g->starting = false;
-            sf_g3.active = true;
-            return sf_gsu_step(g, budget);
+    if (budget && g->starting && (g->sfr & SR_GSU_GO) && (g->scmr & SR_GSU_RON) && !g->fault) {
+        if (g->pc == 0x01ac1d) {
+            sf_g3_launch(g);
+        } else if (g->pc - 0x01b4ee <= 0x01b54b - 0x01b4ee) {
+            const uint32_t n = sf_text_run(g);
+            if (!n) return sr_gsu_step(g, budget);
+            sf_g3.remaining = n;
+            sf_g3.text = true;
+            ++g_sf_gpu3d.texts;
+        } else {
+            return sr_gsu_step(g, budget);
         }
-        sf_g3.real = sf_g3.enabled;
+        g->starting = false;
+        sf_g3.active = true;
+        return sf_gsu_step(g, budget);
     }
-    const unsigned n = sr_gsu_step(g, budget);
-    if (sf_g3.real && !(g->sfr & SR_GSU_GO)) {
-        /* A launch left to the GSU program: show its picture on BG1. */
-        sf_g3.real = false;
-        sf_g3_finished(false);
-    }
-    return n;
+    return sr_gsu_step(g, budget);
 }
 
 #if !defined(SF_HOST)
@@ -362,7 +369,6 @@ static inline uint16_t sf_g3_mix(uint16_t a, uint16_t b)
  * only when the colours change, for the VBlank before the scene can show.
  * A slot is overwritten 16 changes later, long after its scene left the
  * screen (the screen is at most two scenes behind the latest submit). */
-enum { SF_G3_PALETTES = 16 };
 static unsigned sf_g3_palette(const uint16_t *cgram)
 {
     static uint16_t current[16];
@@ -409,7 +415,7 @@ typedef struct {
     G3Style style[G3_FLAT_IDS + 1];
     uint8_t of[256];  /* 0: not seen yet, else the index in style */
     /* What the geometry engine holds. */
-    uint32_t type, format, colour, texture;
+    uint32_t type, format, colour, texture, palette;
 } G3Pen;
 
 static G3Style *sf_g3_new_style(G3Pen *pen, unsigned byte)
@@ -485,6 +491,31 @@ static void sf_g3_square(int x0, int y0, int x1, int y1)
     GFX_VERTEX_XY = sf_g3_xy(x0, y1);
 }
 
+/* One textured square per character, in the line's color. */
+static void sf_g3_text(G3Pen *pen, const G3Prim *p, const uint32_t *w, unsigned id)
+{
+    const uint32_t font = (uint32_t)(SF_G3_FONT_AT >> 3) | (5u << 20) | (4u << 23) | (2u << 26) | (1u << 29);
+    const uint32_t colour = pen->cgram[p->color & 15u] & 0x7fffu;
+    const int left = (int16_t)w[0], top = (int32_t)w[0] >> 16, pitch = (int)w[1], bottom = top + (pitch >> 8);
+    GFX_TEX_FORMAT = pen->texture = font;
+    GFX_PAL_FORMAT = pen->palette = SF_G3_INK_AT / 8;  /* 8-byte units for four colors */
+    if (pen->colour != colour) GFX_COLOR = pen->colour = colour;
+    sf_g3_begin(pen, GL_QUADS, G3_FORMAT | POLY_ALPHA(30) | POLY_ID(id));
+    for (unsigned i = 0; i < p->count; ++i) {
+        const unsigned glyph = w[2 + i / 4] >> (8 * (i & 3)) & (G3_GLYPHS - 1u);
+        const int x0 = left + ((int)i * pitch >> 8), x1 = left + ((int)(i + 1) * pitch >> 8);
+        const int s0 = (int)(glyph & 15u) * 256, t0 = (int)(glyph >> 4) * 256;
+        GFX_TEX_COORD = TEXTURE_PACK(s0, t0);
+        GFX_VERTEX_XY = sf_g3_xy(x0, top);
+        GFX_TEX_COORD = TEXTURE_PACK(s0 + 256, t0);
+        GFX_VERTEX_XY = sf_g3_xy(x1, top);
+        GFX_TEX_COORD = TEXTURE_PACK(s0 + 256, t0 + 256);
+        GFX_VERTEX_XY = sf_g3_xy(x1, bottom);
+        GFX_TEX_COORD = TEXTURE_PACK(s0, t0 + 256);
+        GFX_VERTEX_XY = sf_g3_xy(x0, bottom);
+    }
+}
+
 /* Send one scene to the geometry engine, which transforms, projects and
  * clips it. Colours come from CGRAM now (at the flip). */
 static void sf_g3_submit(const G3Scene *s)
@@ -508,7 +539,8 @@ static void sf_g3_submit(const G3Scene *s)
     sf_g3_hofs = (int)((g_snes->ppu->hScroll[0] + 128u) & 255u) - 128;
     sf_g3_vofs = (int)((g_snes->ppu->vScroll[0] + 128u) & 255u) - 128;
     glViewport(0, 0, 255, 191);
-    if (s->sprites | s->texfaces) GFX_PAL_FORMAT = sf_g3_palette(pen.cgram) * 2u;  /* 16-byte units */
+    const uint32_t sheets = s->sprites | s->texfaces ? sf_g3_palette(pen.cgram) * 2u : 0u;  /* 16-byte units */
+    pen.palette = ~0u;
     /* Else the loaded object; FLOWN is a matrix for one face. */
     enum { NOTHING = -2, SCREEN = -1, FLOWN = G3_NO_OBJECT + 1 };
     int space = NOTHING;
@@ -535,6 +567,7 @@ static void sf_g3_submit(const G3Scene *s)
             const uint32_t sheet = (uint32_t)p->color * (16384u >> 3) | (1u << 17) | (5u << 20) |
                                    (4u << 23) | (3u << 26) | (1u << 29);
             if (sheet != pen.texture) GFX_TEX_FORMAT = pen.texture = sheet;
+            if (sheets != pen.palette) GFX_PAL_FORMAT = pen.palette = sheets;
             /* White keeps the texel colour. */
             if (pen.colour != 0x7fff) GFX_COLOR = pen.colour = 0x7fff;
             const unsigned id = G3_TEXTURE_ID + texture_ids++ % (64u - G3_TEXTURE_ID);
@@ -583,6 +616,16 @@ static void sf_g3_submit(const G3Scene *s)
             GFX_VERTEX_XY = sf_g3_xy(x0, y1);
             break;
         }
+        case G3_TEXT:
+            sf_g3_text(&pen, p, w, G3_TEXTURE_ID + texture_ids++ % (64u - G3_TEXTURE_ID));
+            break;
+        case G3_SPARKS:
+            for (unsigned i = 0; i < n; ++i) {
+                const int x = (int)(w[i] & 255u), y = (int)(w[i] >> 8 & 255u);
+                sf_g3_flat(&pen, GL_QUADS, (w[i] >> 16 & 15u) * 17u);
+                sf_g3_square(x, y, x + 2, y + 2);
+            }
+            break;
         case G3_TEXPOLY: {
             const uint32_t *t = w + (o->wide ? 2 * n : n);
             for (unsigned i = 0; i < n; ++i) {
@@ -617,15 +660,13 @@ static void sf_g3_submit(const G3Scene *s)
 static void sf_g3_show(bool native)
 {
     if (native) {
-        /* The oldest native scene not shown yet: one sent at a later
-         * launch, else the pending one. */
-        if (!sf_g3.waiting && sf_g3.pending) sf_g3_send();
-        if (sf_g3.waiting) {
+        /* The oldest scene not shown yet. */
+        if (sf_g3.pending) {
+            sf_g3_send();
 #if !defined(SF_HOST)
             SnesDs_VideoHwQueue3dSwap(GL_TRANS_MANUALSORT);
 #endif
             SF_G3_PRESENT();  /* the flip: this frame shows the new scene */
-            sf_g3.waiting = false;
         }
     }
 #if !defined(SF_HOST)
@@ -637,11 +678,11 @@ static void sf_g3_show(bool native)
     sf_g3.layer_on = native;
 }
 
-/* A picture flip: 1 shows a native scene, 2 a GSU picture, 3 a picture
- * no renderer launch drew (another Super FX program's). */
+/* A picture flip: 1 shows a native scene, 2 a picture that another Super
+ * FX program drew. */
 static void sf_g3_flip(int kind)
 {
-    if (kind == 3) {
+    if (kind == 2) {
         if (sf_g3.layer_on) {
             ++g_sf_gpu3d.foreign_flips;
             sf_g3_show(false);
@@ -649,8 +690,7 @@ static void sf_g3_flip(int kind)
         return;
     }
     ++g_sf_gpu3d.flips;
-    if (kind == 2) ++g_sf_gpu3d.hidden_flips;
-    sf_g3_show(kind == 1);
+    sf_g3_show(true);
 }
 
 /* Before (scanned false) and after (true) the scanout of each video tick.
@@ -674,21 +714,18 @@ static void sf_g3_frame(bool scanned)
         if (flips < 0) flips = getenv("SF_GPU3D_FLIPS") != NULL;
         if (flips) printf("flip tick=%u scanned=%d\n", (unsigned)g_sf.ticks, scanned);
 #endif
-        if (!sf_g3.ready.valid && sf_g3.fin.valid) {
-            sf_g3.ready = sf_g3.fin;
-            sf_g3.fin.valid = false;
-        }
-        const int kind = !sf_g3.ready.valid ? 3 : sf_g3.ready.native ? 1 : 2;
-        sf_g3.ready.valid = false;
+        const int kind = sf_g3.ready || sf_g3.fin ? 1 : 2;
+        if (!sf_g3.ready) sf_g3.fin = false;
+        sf_g3.ready = false;
         if (scanned) sf_g3.due = (int8_t)kind;
         else sf_g3_flip(kind);
     }
-    if ((g_ram[0] == 6 || g_ram[0] == 0x18) && sf_g3.fin.valid && !sf_g3.ready.valid) {
+    if ((g_ram[0] == 6 || g_ram[0] == 0x18) && sf_g3.fin && !sf_g3.ready) {
         /* The guest has the finished picture and flips it next, in a
          * raster interrupt of a later scanout. The next launch can finish
          * before that, while the phase still reads 6: keep the first. */
-        sf_g3.ready = sf_g3.fin;
-        sf_g3.fin.valid = false;
+        sf_g3.ready = true;
+        sf_g3.fin = false;
     }
     if (sf_g3.layer_on && !sf_g3.due) {
         /* A screen without the picture layout (the map and the briefing

@@ -21,7 +21,7 @@ log=build/host/corneria.log
 if [ "${SF_EXTENDED_LOG:-0}" = 1 ]; then log=build/host/corneria-extended.log; fi
 rc=0
 ticks=4470
-if grep -q '^#define SF_CLOCKS 1$' build/gen/sf_timing.h; then ticks=6010; fi
+if grep -q '^#define SF_CLOCKS 1$' build/gen/sf_timing.h; then ticks=6400; fi
 SF_TICKS=${1:-$ticks} SF_INTERVAL=1 SF_START=0 SF_CAPTURE=0 "$d/probe" >"$log" 2>&1 || rc=$?
 grep '^Corneria Start' "$log" || true
 if [ "$rc" -ne 0 ]; then

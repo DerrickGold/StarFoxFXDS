@@ -10,12 +10,12 @@
  *   written to SF_GPU3D_DIR as launch-N.{in,out,cgram,vram}.
  * - With SF_GPU3D_NATIVE, the native renderer (port/gpu3d.h) runs on
  *   every launch snapshot. SF_GPU3D_SCENE gets one line per launch: the
- *   scene size, the fallback reason, the share of picture pixels the
+ *   scene size, the failure reason, the share of picture pixels the
  *   reference rasterizer matches and the number of guest visible bytes
  *   (outside the picture and the renderer's scratch) that gpu3d_commit
  *   gets wrong. Dumped launches also get launch-N.native.
  * - SF_GPU3D_TEXLOG: one line per textured face or billboard the native
- *   renderer meets (drawn, behind the eye or fallback) with its texture.
+ *   renderer meets (drawn, behind the eye or left out) with its texture.
  * - SF_GPU3D_DUMP_TEX=K also dumps every K-th launch whose native scene
  *   draws a billboard or a textured face.
  * - SF_GPU3D_RECORD=file (with SF_GPU3D_NATIVE) appends every

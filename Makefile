@@ -92,7 +92,7 @@ help:
 	@echo 'Active GSU settings: GSU_CLUSTERS=$(GSU_CLUSTERS) GSU_EDGE_LOCALS=$(GSU_EDGE_LOCALS) GSU_BRANCHES=$(GSU_BRANCHES) GSU_MASKS=$(GSU_MASKS) GSU_LAYOUT=$(GSU_LAYOUT) GSU_MATH=$(GSU_MATH)'
 	@echo 'GPU3D=0 restores the Super FX software renderer (see tools/gpu3d/README.md)'
 	@echo 'GPU3D_PACE=oracle with debug replays host-recorded Super FX durations (measurement only)'
-	@echo 'GPU3D_TEXTURES=0 keeps the 256 KiB ARM7 sample cache: billboards and textured faces fall back to the Super FX'
+	@echo 'GPU3D_TEXTURES=0 keeps the 256 KiB ARM7 sample cache: without billboards, text and textured faces'
 	@echo 'AUDIO_STATS=1 with debug adds ARM7 sample cache and load counters (measurement only)'
 	@echo 'PRESENT=1 publishes a DS frame only when the picture changes, capped at the SNES frame rate (tools/gpu3d/README.md)'
 	@echo 'TILT=1 tilts the background while the ship banks. 0 keeps it level (docs/CARTRIDGE.md)'

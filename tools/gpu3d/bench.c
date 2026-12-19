@@ -47,7 +47,7 @@ int main(int argc, char **argv)
     if (!g3r_load(&gsu)) return 2;
     g3_textures = true;
     puts("file,launch,tick,ok,fail,wrong,instructions,objects,culled,vertices,faces,hidden,lines,area,rows,stars,"
-         "dots,rects,sprites,texfaces,flown,prims,words,instances");
+         "dots,rects,sprites,texfaces,flown,letters,sparks,extra,prims,words,instances");
     for (int i = 2; i < argc; ++i) {
         unsigned long launches = 0, native = 0, wrong_all = 0;
         unsigned prims = 0, words = 0, instances = 0;
@@ -71,9 +71,9 @@ int main(int argc, char **argv)
             if (s.prims > prims) prims = s.prims;
             if (s.words > words) words = s.words;
             if (s.instances > instances) instances = s.instances;
-            printf("%d,%u,%u,%d,%#x,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u,%u,%u,%u,%u,%u,%u\n", i - 2, head[0], head[1],
+            printf("%d,%u,%u,%d,%#x,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n", i - 2, head[0], head[1],
                    ok, s.fail, wrong, head[2], s.objects, s.culled, s.vertices, s.faces, s.hidden, s.lines, s.area,
-                   s.rows, s.stars_ran, s.dots, s.rects, s.sprites, s.texfaces, s.flown, s.prims, s.words, s.instances);
+                   s.rows, s.stars_ran, s.dots, s.rects, s.sprites, s.texfaces, s.flown, s.letters, s.sparks, s.extra, s.prims, s.words, s.instances);
         }
         fclose(f);
         fprintf(stderr, "%s: %lu of %lu launches native, %.1f wrong pixels of %zu each; peak %u primitives, %u words, "

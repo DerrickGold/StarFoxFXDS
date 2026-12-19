@@ -1,14 +1,16 @@
-# GPU3D prototype
+# GPU3D
 
 `GPU3D=1` (enabled by default) replaces the Super FX shape renderer,
-launch PC `$01:AC1D`, with native code from power-on. The native renderer
+launch PC `$01:AC1D`, with native code from power-on. The original program
+is not in the cartridge: nothing falls back to it. The native renderer
 ([gpu3d.h](../../port/gpu3d.h)) walks the same object list, shape
 commands, matrices and colour tables as the GSU program,
 including the `$019E < 0` starfield (`$01:A8A6`). It sends flat-shaded
 polygons, lines, rectangles and dots, textured faces and billboards to the
 DS 3D engine ([gpu3d_run.h](../../port/gpu3d_run.h)). The DS 3D output
 takes the place of SNES BG1 on DS BG0 through the `SNESDS_3D_LAYER` option
-of snesrecomp-nds. Every other launch PC runs as before.
+of snesrecomp-nds. Message text has its own native version
+([text.h](../../port/text.h), below). Every other launch PC runs as before.
 
 ## Who does what
 
@@ -76,12 +78,12 @@ player's ROM into VRAM bank D, which `GPU3D=1` takes from the ARM7 sample
 cache with snesrecomp-nds's `SNESDS_3D_TEXTURES` (the cache keeps bank C,
 128 KiB). Everything fits at once: there is no texture cache to evict.
 `make debug GPU3D=1 GPU3D_TEXTURES=0` leaves both banks as before (256 KiB
-sample cache); launches with textures then fall back.
+sample cache); billboards, text and textured faces are then left out.
 
 Measured on the emulated DS (`flight.sh`, `AUDIO_STATS=1` builds, 12-18):
 the Corneria window takes 19.874 s with textures, against 19.674 s for
 the renderer that left them out (explosions invisible) and 21.360 s
-with `GPU3D_TEXTURES=0` (those launches on the Super FX). The 128 KiB
+with `GPU3D_TEXTURES=0` (those launches still ran on the Super FX then). The 128 KiB
 sample cache decodes 79 samples on that route against 54 with 256 KiB
 (4 flushes against 1), with no change in starvation or mixer repairs;
 see snesrecomp-nds PORTING.md. Audio has to be confirmed on hardware.
@@ -105,13 +107,43 @@ see snesrecomp-nds PORTING.md. Audio has to be confirmed on hardware.
   so the guest timeline and the host logs stay those of the untextured
   renderer.
 
-A launch falls back to the GSU program if a texture cannot be drawn: the
-sheets are not in VRAM (`g3_textures` false), a texture outside banks
-`$12`/`$13`, texels that cross a sheet row (the GSU carries into the next
-row), a shaded face (`$42 = $FFFE`), a textured face with fewer than 3 or
-more than 16 corners, or a flag `$20` object while `($01A2)` is nonzero
-(the GSU then draws its shape). None of these occurred on the two host
-routes (`SF_GPU3D_TEXLOG` below).
+A texel past the right edge of a sheet is clamped (the GSU carries into
+the next row). A line that a colour table of another model gives a texture
+is left out.
+
+## Everything is drawn natively
+
+The GSU program took 79 KB of the cartridge's Super FX pages, and any
+launch that used it was slow. So `GPU3D=1` leaves it out
+(`tools/build.sh` gives the Super FX generator every other entry), and
+the native renderer has to draw whatever the game asks for:
+
+- `sh tools/gpu3d/models.sh sf.sfc` ([models.c](models.c)) finds all 505
+  shape headers of the ROM and renders each one near, middle and far, in
+  six attitudes, with the object flags, animation frames and colour tables
+  that the game uses. It takes seconds and fails if a scene is incomplete.
+- Recorded launches check the pictures against the original
+  ([bench.sh](bench.sh)).
+- On the cartridge, `g_sf_gpu3d` counts launches, incomplete scenes
+  (`incomplete`, `fail_bits`) and the objects left out (`skipped`). An
+  object that runs past a limit of `G3Scene` is left out alone; the rest
+  of the picture is drawn.
+
+## Text in the scene and on the screen
+
+Objects with flag `$40` are lines of text that the 3D scene scales and
+moves (`$01:CE92`): the credits before the title screen, and the number
+when the ship flies through a ring. They are `G3_SPRITE`s of one character
+each from the game's own letters, decoded at boot next to the textures.
+Flag `$10` objects are sparks, and `$2B22` draws the target marker.
+
+Messages are another matter. The GSU draws their letters pixel by pixel
+into the old picture's memory, twice (a shadow, then the letters), and
+does so again for every picture while the message is open: $01:B4EE and
+$01:B529 in flight, $01:B509 in the briefing, 25,000 to 28,000
+instructions each. `port/text.h` writes the same bytes a row of eight
+pixels at a time. Board RAM and the instruction count equal the original's
+in all 2,602 recorded runs (Training, the briefing and the first level).
 
 The launch keeps its place in the schedule. It retires a number of Super
 FX instructions, then stops with the guest-visible RAM results of the real
@@ -137,33 +169,28 @@ The picture flip is the scanout whose raster interrupt swaps the picture
 pages (`$4A`/`$4C`) and BG1's tile base, one tick after the guest reaches
 phase 6 (`$18` on the controls screen). The launch finished at phase 6
 is the one that flip shows. Its scene goes to the geometry engine at the
-flip, or at the next launch if that comes first (it reuses the scene
-buffer), with the colours CGRAM holds then and BG1's scroll. A swap in
+flip, with the colours CGRAM holds then and BG1's scroll. The next launch
+often comes first, so there are two scene buffers (14.5 KB each): sending a
+scene earlier made the CPU wait for the VBlank of the swap before it, 5 to
+11 ms per picture in the intro. A swap in
 the scanout's raster interrupt reaches the screen with the next tick's
 frame, so the 3D swap is queued for that frame
 (`SnesDs_VideoHwQueue3dSwap`), and the 3D picture, the HUD and the
 backgrounds change at the same VBlank. `SF_GPU3D_FLIPS=1` on a host
-replay prints each page swap and whether it came during the scanout. Two native scenes waiting for one
-flip show the first at once (`early_swaps`). The 3D layer sits just behind BG1's
+replay prints each page swap and whether it came during the scanout. A third scene without a flip
+shows the first at once (`early_swaps`). The 3D layer sits just behind BG1's
 low half, which the library moves to DS BG3: what the game draws into the
 picture after the 3D scene (comm-box faces) stays in front of it.
 
-A launch the prototype cannot translate runs the GSU program, and its
-picture is shown on BG1 with the 3D layer off. So does a launch while the
-screen is not in mode 1 or 2 or the picture is not the usual 224x192 4bpp
-one at `$2C00` (`G3_FAIL_SCREEN`), and any flip to a picture that no
-`$01:AC1D` launch drew. The layer also turns off on a screen in another
-mode (the map and briefing use mode 3).
-
-Missing: `D76B`, flag `$10` and `$40` objects (these fall back to the GSU
-program; on the recorded routes only before the title screen).
+The layer turns off on a screen in another mode (the map and briefing use
+mode 3) and for a flip to a picture that no `$01:AC1D` launch drew.
 
 A shape that bursts (face mode `$48`, the distance) draws every face from
 both sides, each moved along its turned normal and in height only upwards
 (`$01:8FBD`). Such a `G3Prim` is `moved`: two more words hold the offset,
 and the DS engine gets the shape's matrix again with the offset added.
  Dither is drawn as the average of the two
-colours, or half alpha when one is colour 0. Fallbacks per scene on the
+colours, or half alpha when one is colour 0. Launches per scene on the
 two host routes: [scenes.awk](scenes.awk).
 
 ## Present on change
@@ -177,6 +204,12 @@ published, and the next tick does not wait for a VBlank upload. The 3D
 scene is the game's own drawing, so `sf_g3_show` asks for a present at
 each flip and when the 3D layer turns on or off. Guest frames are capped
 at the SNES rate (60.0988 Hz). The host replays do not change.
+
+A late game does not wait for the display either: while a finished frame
+still waits for its VBlank, the next ticks run without a picture of their
+own (`SNESDS_PRESENT_SKIP_LATE`). A change of VRAM alone, such as the
+shield meter a tick after the 3D picture, waits up to three ticks for the
+next 3D picture (`SNESDS_PRESENT_DEFER_VRAM=3`).
 
 `COARSE=1` (with `CLOCKS=1`) adds constant CPU block costs
 ([port/schedule.h](../../port/schedule.h)). On the timed 4 MiB
@@ -218,7 +251,7 @@ script still reports a failed full reference comparison as described above.
 | Command | Purpose |
 | --- | --- |
 | `sh tools/gpu3d/dev.sh` | Host probe ([dev.h](dev.h)). Records every launch's retired instructions in `build/gpu3d/pace.csv`. The guest log must stay identical. |
-| `SF_GPU3D_NATIVE=1 sh tools/gpu3d/dev.sh` | Also renders each launch natively and writes `build/gpu3d/scene.csv`: scene size, pixel match against the GSU picture ([raster.h](raster.h), textures sampled like the DS) and commit side effects; and `build/gpu3d/textures.csv`, one line per textured face or billboard met (drawn, behind the eye or fallback) with its texture, sheet, origin, mask and size. |
+| `SF_GPU3D_NATIVE=1 sh tools/gpu3d/dev.sh` | Also renders each launch natively and writes `build/gpu3d/scene.csv`: scene size, pixel match against the GSU picture ([raster.h](raster.h), textures sampled like the DS) and commit side effects; and `build/gpu3d/textures.csv`, one line per textured face or billboard met (drawn, behind the eye or left out) with its texture, sheet, origin, mask and size. |
 | `SF_GPU3D_DUMP=1100,1150 ...` | Dumps RAM, VRAM and CGRAM of those launches into `build/gpu3d/dev`. |
 | `SF_GPU3D_DUMP_TEX=25 ...` | With `SF_GPU3D_NATIVE=1`: also dumps every 25th launch whose native scene draws a billboard or a textured face. |
 | `SF_GPU3D_ROUTE=campaign ...` | Replays the campaign route (after `sh tools/host/campaign.sh`); the CSVs start with `campaign-`. |
@@ -229,9 +262,10 @@ script still reports a failed full reference comparison as described above.
 | `SF_GPU3D_CONTEXT=1 sh tools/gpu3d/dev.sh` | Writes `build/gpu3d/context.csv`: each launch's screen setup (mode, BG1 map, scroll, layers, colour math) and the other launch PCs since the last one. |
 | `SF_GPU3D_LOG=file.csv sh tools/host/corneria.sh` (or `campaign.sh`) | With a GPU3D build: one line per launch, `launch,tick,mode,native,fail,prims,model`. |
 | `SF_PPU_REPORT=1` on any host replay | Adds a `ppu tick=...` line per tick: phase, BG mode, BG1 map, tile bases, BG1 and BG2 scroll, main and sub screen layers. |
-| `awk -f tools/gpu3d/scenes.awk route.log file.csv` | Native launches and fallbacks (with fail bits) per scene of the training or campaign route. |
+| `awk -f tools/gpu3d/scenes.awk route.log file.csv` | Complete and incomplete launches (with fail bits) per scene of the training or campaign route. |
 | `SF_GPU3D_RECORD=f.rec SF_GPU3D_EVERY=1 SF_GPU3D_NATIVE=1 ...` | Records launches: board RAM, the Super FX picture and the instruction count. Player ROM data: never commit a recording. |
 | `sh tools/gpu3d/bench.sh sf.sfc f.rec... >scenes.csv` | Renders recorded launches again and compares the pictures, in seconds. One line per launch with the duration model's features. |
+| `sh tools/gpu3d/models.sh sf.sfc` | Renders every model of the ROM in many states; fails if one is incomplete. |
 | `python3 tools/gpu3d/gsudis.py ROM BANK:ADDR [count]` | Super FX disassembler for reading the renderer's paths. |
 
 `make debug GPU3D=1 AUDIO_STATS=1` (measurement only) adds snesrecomp-nds's

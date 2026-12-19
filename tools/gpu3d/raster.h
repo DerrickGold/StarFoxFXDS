@@ -14,6 +14,7 @@
 enum { G3R_W = 224, G3R_H = 192 };
 
 static uint8_t g3r_sheet[G3_SHEETS][G3_SHEET_H][G3_SHEET_W];
+static uint32_t g3r_glyph[G3_GLYPH_ROWS][16];
 
 /* The texture sheets from the ROM, as the DS decodes them at boot. */
 static bool g3r_load(const SrGsu *g)
@@ -27,6 +28,8 @@ static bool g3r_load(const SrGsu *g)
                 g3r_sheet[2 * bank + 1][row][x] = (uint8_t)(high[x / 8] >> (4 * (x & 7)) & 15u);
             }
         }
+    for (unsigned row = 0; row < G3_GLYPH_ROWS; ++row)
+        if (!g3_glyph_row(g, row, g3r_glyph[row])) return false;
     return true;
 }
 
@@ -227,6 +230,22 @@ static void g3r_sprite(const G3Scene *s, const G3Prim *p, uint8_t *pic)
         }
 }
 
+static void g3r_text(const G3Scene *s, const G3Prim *p, uint8_t *pic)
+{
+    const uint32_t *w = &s->word[p->first];
+    const int pitch = (int)w[1], size = pitch >> 8;
+    for (unsigned n = 0; n < p->count; ++n) {
+        const unsigned glyph = w[2 + n / 4] >> (8 * (n & 3)) & (G3_GLYPHS - 1);
+        const int left = g3r_low(w[0]) + ((int)n * pitch >> 8), right = g3r_low(w[0]) + ((int)(n + 1) * pitch >> 8);
+        for (int j = 0; j < size; ++j)
+            for (int x = left; x < right; ++x) {
+                const unsigned u = (unsigned)((x - left + 0.5) * 16 / (right - left));
+                const unsigned v = (unsigned)((j + 0.5) * 16 / size);
+                if (g3r_glyph[(glyph & ~15u) + v][glyph & 15] >> (2 * u) & 3) g3r_plot(pic, x, g3r_high(w[0]) + j, p->color, false);
+            }
+    }
+}
+
 static void g3r_draw(const G3Scene *s, uint8_t *pic)
 {
     memset(pic, 0, G3R_W * G3R_H);
@@ -250,6 +269,16 @@ static void g3r_draw(const G3Scene *s, uint8_t *pic)
         }
         if (p->kind == G3_SPRITE) {
             g3r_sprite(s, p, pic);
+            continue;
+        }
+        if (p->kind == G3_TEXT) {
+            g3r_text(s, p, pic);
+            continue;
+        }
+        if (p->kind == G3_SPARKS) {
+            for (unsigned i = 0; i < 4 * p->count; ++i)
+                g3r_plot(pic, (int)(w[i / 4] & 255) + (int)(i & 1), (int)(w[i / 4] >> 8 & 255) + (int)(i >> 1 & 1),
+                         (uint8_t)(w[i / 4] >> 16), false);
             continue;
         }
         if (p->kind == G3_RECT) {

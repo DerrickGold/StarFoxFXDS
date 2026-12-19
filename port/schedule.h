@@ -51,6 +51,12 @@ static SrGsuTiming timing = { .last_line = UINT32_MAX };
 static unsigned raster_line;
 static bool calendar_due;
 
+/* For a failure report: the common checkpoint leaves g_sf.pc alone, a store
+ * to main memory for every block. */
+static void current_block(void) {
+    if (pending.charge != EMPTY_BLOCK) g_sf.pc = pending.token & 0xffffffu;
+}
+
 static void clock_dma(unsigned channel, const DmaChannel *c) {
     (void)channel;
     coarse_settle();
@@ -114,10 +120,12 @@ static inline void begin_block(const CpuState *c, uint32_t pc) {
 
 /* CPU callbacks cannot re-enter the guest scheduler during IRQ service.
  * The nested observer only charges time. */
+static void wait_for_line(void);
 static void interrupt_block(const CpuState *cpu, uint32_t pc) {
     if (!inside_irq) return;
     retire_block(pc);
     begin_block(cpu, pc);
+    if (pc == 0x03bd97) wait_for_line();
 }
 
 static PendingBlock enter_handler(void) {

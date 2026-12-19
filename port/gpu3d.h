@@ -30,10 +30,12 @@
  *   8D14/904F  textured faces: texture $03:8918, (u, v) sets $03:8A3E
  *   CCA8  billboards: a square of texture scaled to its projected size
  *   8ECE/8F3A/8FBD  burst shapes: faces flying off along their normals
- * Not translated (fallback): D76B lines, objects with flags $10 or $40
- * and shaded faces ($42 = $FFFE). Textured faces and
- * billboards fall back too when the textures are not on the DS
- * (g3_textures) or their texels cross a row of the texture sheet. */
+ *   CEF0  scaled text       D198/D471  particles      D76B  marker lines
+ * This is the only renderer: the cartridge does not hold the GSU program.
+ * An object that cannot be drawn is left out (G3Scene.fail). That takes a
+ * shaded face ($42 = $FFFE), a texture outside the four sheets or a scene
+ * past the limits below. tools/gpu3d/models.sh draws every model of the
+ * ROM in many states and finds none. */
 #ifndef STARFOXDS_GPU3D_H
 #define STARFOXDS_GPU3D_H
 
@@ -42,13 +44,12 @@
 #include <string.h>
 #include "snesrecomp/gsu.h"
 
-/* One scene must fit the ARM9 heap budget. A larger one falls back to the
- * GSU program, which costs far more than the memory (tools/gpu3d/README.md
- * has the peaks of the recorded scenes). */
+/* One scene must fit the ARM9 heap budget. Objects past it are left out
+ * (tools/gpu3d/README.md has the peaks of the recorded scenes). */
 enum {
-    G3_MAX_WORDS = 1536,
-    G3_MAX_PRIMS = 352,
-    G3_MAX_OBJECTS = 40,
+    G3_MAX_WORDS = 2048,
+    G3_MAX_PRIMS = 448,
+    G3_MAX_OBJECTS = 64,
     G3_SHAPE_VERTS = 128,
     G3_NO_OBJECT = 255,
 };
@@ -62,6 +63,10 @@ enum {
  *   G3_RECT    picture pixels: left | top << 16, right | bottom << 16.
  *   G3_SPRITE  left | top << 16, size, s | t << 16, width: a square of
  *              texels scaled over a square of the picture.
+ *   G3_TEXT    left | top << 16, pitch, then count characters, four per
+ *              word. Each is a square glyph, pitch / 256 pixels wide.
+ *   G3_SPARKS  count squares of 2 x 2 picture pixels, one word each:
+ *              x | y << 8 | color << 16.
  * A corner of a narrow object is one word, x | y << 10 | z << 20 with ten
  * signed bits each (the DS engine's VTX_10). A wide object takes two, like
  * a point. The picture is 224 x 192 pixels. Camera space has x to the
@@ -72,8 +77,14 @@ enum {
  * (address - $8000) >> 8, column = address & $FF): sheet 2 (bank & 1) +
  * (high nibble). Texel 0 is transparent. A textured primitive's color is
  * its sheet. */
-enum { G3_POLY = 0, G3_LINE = 1, G3_RECT = 2, G3_POINTS = 3, G3_TEXPOLY = 4, G3_SPRITE = 5 };
+enum { G3_POLY = 0, G3_LINE = 1, G3_RECT = 2, G3_POINTS = 3, G3_TEXPOLY = 4, G3_SPRITE = 5,
+       G3_TEXT = 6, G3_SPARKS = 7 };
 enum { G3_SHEET_W = 256, G3_SHEET_H = 128, G3_SHEETS = 4, G3_SHEET_BANK = 0x12 };
+/* The scaled text's font, $14:BEBA: 16 x 16 pixels, one bit each, the left
+ * one highest. One sheet holds 128 glyphs, 16 in a row. */
+enum { G3_FONT = 0x14 * 32768 + 0x3eba, G3_GLYPHS = 128, G3_GLYPH_ROWS = G3_GLYPHS };
+/* The particles at $1AAC in board RAM. */
+enum { G3_PARTICLE_RAM = 0x1aac, G3_PARTICLES = 300, G3_PARTICLE = 14 };
 
 typedef struct {
     int16_t x, y, z;
@@ -98,14 +109,16 @@ typedef struct {
                   * the face has flown from its shape (camera space) */
 } G3Prim;
 
-/* Why a launch fell back to the GSU program. */
+/* Why something was left out of a scene. There is no second renderer: an
+ * object that cannot be drawn is skipped and counted. */
 enum {
-    G3_FAIL_DOTS = 1u << 0, G3_FAIL_D76B = 1u << 1, G3_FAIL_FLAGS = 1u << 2,
+    /* Bits 0 to 2 stood for launches that are drawn now. */
     G3_FAIL_MODE48 = 1u << 3, G3_FAIL_TEXTURE = 1u << 4, G3_FAIL_BILLBOARD = 1u << 5,
     G3_FAIL_COMMAND = 1u << 6, G3_FAIL_STACK = 1u << 7, G3_FAIL_FULL = 1u << 8,
-    G3_FAIL_COLOUR = 1u << 9, G3_FAIL_RAM = 1u << 10,
-    G3_FAIL_SCREEN = 1u << 11,  /* set by the caller: no picture layer to replace */
+    G3_FAIL_COLOUR = 1u << 9,
 };
+/* Room that objects leave for the status bars and the marker lines. */
+enum { G3_SPARE_WORDS = 80, G3_SPARE_PRIMS = 28 };
 
 typedef struct {
     uint32_t word[G3_MAX_WORDS];
@@ -113,7 +126,10 @@ typedef struct {
     G3Object object[G3_MAX_OBJECTS];
     unsigned words, prims, instances;
     int16_t cx, cy;
-    uint32_t fail;
+    /* fail: the current object's trouble, at the end everything's. */
+    uint32_t fail, lost;
+    unsigned skipped;  /* objects left out */
+    unsigned spare_words, spare_prims;
     /* Scene size, for the duration model and the report. */
     unsigned objects, shapes, vertices, faces, hidden, lines, dots, rects;
     unsigned culled, billboards, textured;
@@ -123,10 +139,13 @@ typedef struct {
     unsigned flown;
     /* Picture pixels and rows covered by polygons (overlaps counted). */
     unsigned area, rows;
+    /* Characters and particles drawn, and the instructions the GSU program
+     * spends on them and on the marker lines. */
+    unsigned letters, sparks, extra;
     uint16_t texture;
     /* Side effects for gpu3d_commit. */
-    bool clear_right, dots_ran, hud_ran, particles, stars_ran, stars_moved;
-    uint16_t dot_x, dot_y, dot_z, star_seed;
+    bool clear_right, dots_ran, hud_ran, particles, stars_ran, stars_moved, sparked;
+    uint16_t dot_x, dot_y, dot_z, star_seed, spark_seed;
     uint16_t star[120][3];
 } G3Scene;
 
@@ -161,8 +180,7 @@ typedef struct {
 } G3Ctx;
 
 /* Set when the four texture sheets are where the 3D engine reads them.
- * Without them a launch with a textured face or a billboard in the
- * picture falls back to the GSU program. */
+ * Without them an object with a texture is left out. */
 static bool g3_textures;
 
 /* Return addresses the shape interpreter pushes on the R10 stack. */
@@ -227,6 +245,21 @@ static bool g3_sheet_row(const SrGsu *g, unsigned bank, unsigned row, uint32_t l
         }
         low[w] = lo;
         high[w] = hi;
+    }
+    return true;
+}
+
+/* One row of the glyph sheet in the DS 2-bit texture layout: texel 1 is
+ * ink, one word per glyph. */
+static bool g3_glyph_row(const SrGsu *g, unsigned row, uint32_t out[16])
+{
+    for (unsigned i = 0; i < 16; ++i) {
+        const uint32_t p = G3_FONT + 32u * ((row & ~15u) + i) + 2u * (row & 15u);
+        if (p + 2u > g->program->rom_size) return false;
+        uint8_t b[2];
+        g3_rom_block(g, p, b, sizeof b);
+        out[i] = 0;
+        for (unsigned x = 0; x < 16; ++x) out[i] |= (uint32_t)((b[0] | b[1] << 8) >> (15u - x) & 1u) << (2 * x);
     }
     return true;
 }
@@ -338,7 +371,7 @@ static inline uint32_t g3_pair(int x, int y)
 static inline G3Prim *g3_prim(G3Ctx *c, unsigned kind, unsigned words, unsigned count, uint8_t color)
 {
     G3Scene *s = c->s;
-    if (s->prims >= G3_MAX_PRIMS || s->words + words > G3_MAX_WORDS) {
+    if (s->prims + s->spare_prims >= G3_MAX_PRIMS || s->words + words + s->spare_words > G3_MAX_WORDS) {
         s->fail |= G3_FAIL_FULL;
         return NULL;
     }
@@ -402,10 +435,8 @@ static inline void g3_point(G3Ctx *c, G3Prim **run, unsigned object, int x, int 
 static void g3_outline(G3Ctx *c, int x, int y, int w, int h, uint8_t color)
 {
     g3_rect(c, x, y, w, 1, color);
-    for (int r = 1; r + 1 < h; ++r) {
-        g3_rect(c, x, y + r, 1, 1, color);
-        g3_rect(c, x + w - 1, y + r, 1, 1, color);
-    }
+    g3_rect(c, x, y + 1, 1, h - 2, color);
+    g3_rect(c, x + w - 1, y + 1, 1, h - 2, color);
     if (h > 1) g3_rect(c, x, y + h - 1, w, 1, color);
 }
 
@@ -732,11 +763,12 @@ static inline void g3_move(G3Scene *s, G3Prim *p, unsigned at, const G3Vert *off
 
 /* $8D14 with $42 = $FFFF: one (u, v) pair per corner from $82. The GSU
  * leaves out a textured face with a corner behind the eye ($8E56). */
-static bool g3_texface(G3Ctx *c, const uint8_t *k, unsigned count, const G3Colour *col, const G3Vert *off)
+static bool g3_texface(G3Ctx *c, const uint8_t *k, unsigned count, const G3Colour *col)
 {
     G3Scene *s = c->s;
     ++s->textured;
-    if (col->kind != G3_TEXTURE || count < 3 || count > 16) {
+    if (count < 3) return true;  /* a line with the colour table of another model */
+    if (col->kind != G3_TEXTURE || count > 16) {
         G3_TEX_NOTE(c, "face-unsupported", col, (int)count, 0);
         s->fail |= G3_FAIL_TEXTURE;
         return false;
@@ -749,7 +781,7 @@ static bool g3_texface(G3Ctx *c, const uint8_t *k, unsigned count, const G3Colou
             s->fail |= G3_FAIL_COMMAND;
             return false;
         }
-        behind |= g3_behind((int16_t)(g3_depth(c, k[i]) + c->tz + (off ? off->z : 0)));
+        behind |= g3_behind((int16_t)(g3_depth(c, k[i]) + c->tz));
         u[i] = g3_rb(c, 3, (uint16_t)(col->uv + 2u * i));
         v[i] = g3_rb(c, 3, (uint16_t)(col->uv + 2u * i + 1u));
         if (u[i] > umax) umax = u[i];
@@ -759,18 +791,23 @@ static bool g3_texface(G3Ctx *c, const uint8_t *k, unsigned count, const G3Colou
         G3_TEX_NOTE(c, "face-behind", col, (int)count, 0);
         return true;
     }
-    /* Corners inside the masks need no masking in between. A texel past
-     * the sheet's right edge is on the next row for the GSU. */
-    if (!g3_textures || col->sheet >= G3_SHEETS || (umax & ~(unsigned)col->mu) ||
-        (vmax & ~(unsigned)col->mv) || col->s0 + umax >= G3_SHEET_W) {
-        G3_TEX_NOTE(c, "face-fallback", col, (int)umax, (int)vmax);
+    /* Corners inside the masks need no masking in between. Only the last
+     * color of the model at $BE74, which blinks, has corners outside them:
+     * its (u, v) set is past the end of the table. A texel past the
+     * sheet's right edge is on the next row for the GSU. */
+    for (unsigned i = 0; i < count; ++i) {
+        u[i] &= col->mu;
+        v[i] &= col->mv;
+        if (u[i] >= G3_SHEET_W - col->s0) u[i] = (uint8_t)(G3_SHEET_W - 1 - col->s0);
+    }
+    if (!g3_textures || col->sheet >= G3_SHEETS) {
+        G3_TEX_NOTE(c, "face-skipped", col, (int)umax, (int)vmax);
         s->fail |= G3_FAIL_TEXTURE;
         return false;
     }
     const unsigned corners = c->wide ? 2 * count : count, object = g3_object(c);
-    G3Prim *p = g3_prim(c, G3_TEXPOLY, corners + count + (off ? 2u : 0u), count, col->sheet);
+    G3Prim *p = g3_prim(c, G3_TEXPOLY, corners + count, count, col->sheet);
     if (!p || s->fail) return false;
-    g3_move(s, p, corners + count, off);
     p->object = (uint8_t)object;
     uint32_t *w = &s->word[p->first];
     if (!g3_corners(c, w, k, count)) return false;
@@ -794,6 +831,11 @@ static uint16_t g3_faces(G3Ctx *c, uint16_t r14, bool *ret)
         }
         const unsigned count = q[0] & 0x3f;
         r14 = (uint16_t)(r14 + 6 + count);
+        /* The model at $BFFC names points it does not have. The GSU takes
+         * whatever an earlier model left there: leave those faces out. */
+        unsigned top = 0;
+        for (unsigned i = 0; i < count; ++i) top = q[6 + i] > top ? q[6 + i] : top;
+        if (top >= c->nv) continue;
         G3Vert flown;
         const G3Vert *off = NULL;
         if (c->w48) {
@@ -807,7 +849,8 @@ static uint16_t g3_faces(G3Ctx *c, uint16_t r14, bool *ret)
         G3Colour col;
         if (!g3_colour(c, q + 2, &col)) return 0;
         if (col.kind != G3_FLAT) {
-            if (!g3_texface(c, q + 6, count, &col, off)) return 0;
+            /* A burst shape has no textured faces. */
+            if (!off && !g3_texface(c, q + 6, count, &col)) return 0;
             continue;
         }
         if (!(col.flat & 15) || count < 2) continue;  /* PLOT skips a zero low nibble */
@@ -867,8 +910,9 @@ static uint16_t g3_visibility(G3Ctx *c, uint16_t r14)
             r14 = (uint16_t)(r14 + G3_STREAM_TAIL);
         }
         if (k[0] >= c->nv || k[1] >= c->nv || k[2] >= c->nv) {
-            c->s->fail |= G3_FAIL_COMMAND;
-            return r14;
+            /* The beam at $BFE0 has two points but tests five. */
+            c->vis[i & 255u] = 0;
+            continue;
         }
         const G3Vert *p = &c->point[k[0]], *q = &c->point[k[1]], *r = &c->point[k[2]];
         const int32_t ax = q->x - p->x, ay = q->y - p->y, az = q->z - p->z;
@@ -1129,7 +1173,7 @@ static void g3_billboard(G3Ctx *c, uint16_t node, uint16_t hdr)
     if (!((uint16_t)(left - 0xdf) & 0x8000)) return;               /* right of it */
     if (col.kind != G3_TEXTURE || (int16_t)n < 0 || !g3_textures || col.sheet >= G3_SHEETS ||
         col.s0 + w > G3_SHEET_W) {
-        G3_TEX_NOTE(c, "sprite-fallback", &col, (int)(int16_t)n, (int)w);
+        G3_TEX_NOTE(c, "sprite-skipped", &col, (int)(int16_t)n, (int)w);
         s->fail |= G3_FAIL_BILLBOARD;
         return;
     }
@@ -1144,6 +1188,215 @@ static void g3_billboard(G3Ctx *c, uint16_t node, uint16_t hdr)
     G3_TEX_NOTE(c, "sprite", &col, (int)n, (int)w);
 }
 
+/* ---- Scaled text ($CEF0) ----------------------------------------------- */
+
+/* $942F: 256 v / z toward zero. */
+static inline int g3_over(int v, unsigned z)
+{
+    const unsigned q = ((unsigned)(v < 0 ? -v : v) << 8) / z;
+    return v < 0 ? -(int)q : (int)q;
+}
+
+/* An object with flag $40 is a line of text that always faces the camera:
+ * the opening credits, and the number of a ring in Training. */
+static void g3_text(G3Ctx *c, uint16_t node)
+{
+    G3Scene *s = c->s;
+    const uint16_t z = (uint16_t)c->tz, text = g3_w(c, (uint16_t)(node + 22));
+    if (!((uint16_t)(0x80 - z) & 0x8000)) return;  /* z <= $80 */
+    const int side = g3_s8(g3_b(c, (uint16_t)(node + 28))) + 0x7f;
+    uint8_t color = g3_b(c, (uint16_t)(node + 27));
+    if (color == 15) {  /* darker with distance */
+        const unsigned far = z >> 10;
+        color = (uint8_t)(14u - (far < 5 ? far : 5u));
+    }
+    unsigned n = 0;
+    while (n < 255 && g3_rb(c, 0x14, (uint16_t)(text + n))) ++n;
+    const int total = g3_over((int)(((unsigned)side & 255u) * n), z) + s->cy - 0x60;
+    const int high = (g3_over(side, z) + s->cx - 0x70) & 255;
+    if (!n || total <= 0) return;
+    const bool shrunk = total < (int)(16 * n);
+    int left = g3_over(c->tx, z) + s->cx - ((total + 1) >> 1);
+    const int top = g3_over(c->ty, z) + s->cy - ((high + 1) >> 1);
+    const int pitch = total * 256 / (int)n, tall = (pitch + 255) >> 8;
+    s->extra += 900u;
+    if (!(color & 15) || top >= 192 || top + tall <= 0) return;
+    /* Characters beyond an edge are left out. A shrunk one is not drawn
+     * across the right edge either. */
+    unsigned first = 0, last = n;
+    while (first < n && left + ((int)(first + 1) * pitch >> 8) <= 0) ++first;
+    while (last > first && left + ((int)(last - 1) * pitch >> 8) > (shrunk ? 0xde - high : 223)) --last;
+    /* Instructions: rows of the picture times the characters or pixels. */
+    const unsigned rows = (unsigned)((top + tall < 192 ? top + tall : 192) - (top > 0 ? top : 0));
+    s->extra += rows * (shrunk ? 85u * n + 80u * (last - first) : 120u * (last - first) +
+                                     6u * (unsigned)(total < 224 ? total : 224));
+    if (first == last) return;
+    if (!g3_textures) {
+        s->fail |= G3_FAIL_TEXTURE;
+        return;
+    }
+    left += (int)first * pitch >> 8;
+    n = last - first;
+    G3Prim *p = g3_prim(c, G3_TEXT, 2 + (n + 3) / 4, n, color);
+    if (!p) return;
+    uint32_t *out = &s->word[p->first];
+    out[0] = g3_pair(left, top);
+    out[1] = (uint32_t)pitch;
+    for (unsigned i = 0; i < n; ++i) {
+        if (!(i & 3)) out[2 + i / 4] = 0;
+        out[2 + i / 4] |= (uint32_t)g3_rb(c, 0x14, (uint16_t)(text + first + i)) << (8 * (i & 3));
+    }
+    s->letters += n;
+}
+
+/* ---- Particles ($D198, $D471) ------------------------------------------ */
+
+/* 300 records of 14 bytes: life, flags (bit 0 moved in this launch, bit 1
+ * falls, bit 2 never drawn, bit 4 fades), color, three signed velocities,
+ * three positions from the object that owns them and that object's key. A
+ * working copy: gpu3d_commit puts it back when the launch ends. */
+static uint8_t g3_particle[G3_PARTICLES * G3_PARTICLE];
+
+static inline void g3_put(uint8_t *p, int v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+/* $D234: the program's random numbers. Every caller comes with a clear carry. */
+static uint16_t g3_random(uint16_t *seed)
+{
+    const uint16_t r = (uint16_t)(*seed << 8 | *seed >> 8);
+    const uint32_t a = (uint32_t)(r >> 1) + *seed;
+    *seed = (uint16_t)((a & 0xffffu) + *seed + (a >> 16));
+    return *seed;
+}
+
+static void g3_spawn(G3Ctx *c, unsigned type, uint16_t key, unsigned count, unsigned life)
+{
+    uint16_t *seed = &c->s->spark_seed;
+    for (unsigned left = G3_PARTICLES; left; --left) {
+        uint8_t *p = &g3_particle[(G3_PARTICLES - left) * G3_PARTICLE];
+        if (p[0]) continue;
+        memset(p + 6, 0, 6);
+        g3_put(p + 12, key);
+        p[0] = (uint8_t)life;
+        if (type == 2 || type == 3) {
+            p[1] = type == 2 ? 2 : 0;
+            p[3] = (uint8_t)((g3_random(seed) & 15) - 7);
+            p[4] = (uint8_t)((g3_random(seed) & 7) + (type == 2 ? 0xd8 : 0x32));
+            p[5] = (uint8_t)((g3_random(seed) & 15) - 7);
+            const unsigned tint = g3_random(seed) & 3u;
+            p[2] = (uint8_t)((tint ? tint : 1u) + 1u);
+        } else if (type == 4 || type >= 6) {
+            p[0] = (uint8_t)((count & 15u) + life - 7u);
+            p[1] = 0x10;
+            for (unsigned k = 0; k < 2; ++k) {
+                int v = g3_s8(g3_rb(c, 0x14, (uint16_t)(0xbcdc + 2 * (count - 1) + k)));
+                if (type == 6) v = v == -1 ? 0 : v >> 1;
+                p[3 + k] = (uint8_t)v;
+                g3_put(p + 6 + 2 * k, v);
+            }
+            const int v = type == 6 ? (g3_random(seed) & 31) - 15 : (g3_random(seed) & 63) - 31;
+            p[5] = (uint8_t)v;
+            g3_put(p + 10, v);
+            p[2] = left & 1 ? 14 : 4;
+        }
+        count = (count - 1) & 0xffffu;
+        if (!count) return;
+    }
+}
+
+/* An object with flag $10 adds particles (a nonzero type), then moves and
+ * draws all that carry its key. */
+static void g3_sparks(G3Ctx *c, uint16_t node)
+{
+    G3Scene *s = c->s;
+    if (!g3_w(c, 0x1a28)) return;
+    const uint16_t key = g3_w(c, (uint16_t)(node + 10));
+    const unsigned type = g3_b(c, (uint16_t)(node + 14)) & 7u;
+    if (!s->sparked) {
+        memcpy(g3_particle, c->ram + G3_PARTICLE_RAM, sizeof g3_particle);
+        s->spark_seed = g3_w(c, 0x01fe);
+        s->sparked = true;
+    }
+    s->extra += 6400u;
+    if (type) {
+        g3_spawn(c, type, key, g3_b(c, (uint16_t)(node + 12)), g3_b(c, (uint16_t)(node + 13)));
+        s->extra += 250u * g3_b(c, (uint16_t)(node + 12));
+    }
+    G3Prim *run = NULL;
+    for (uint8_t *p = g3_particle, *end = p + sizeof g3_particle; p < end; p += G3_PARTICLE) {
+        if ((uint16_t)(p[12] | p[13] << 8) != key) continue;
+        int at[3];
+        for (unsigned k = 0; k < 3; ++k) {
+            at[k] = (int16_t)(p[6 + 2 * k] | p[7 + 2 * k] << 8) + g3_s8(p[3 + k]);
+            g3_put(p + 6 + 2 * k, at[k]);
+        }
+        const unsigned flags = p[1] |= 1;
+        if (flags & 2) p[4] = (uint8_t)(p[4] + 2);
+        s->extra += 150u;
+        const int16_t x = (int16_t)(at[0] + c->tx), y = (int16_t)(at[1] + c->ty);
+        int16_t z = (int16_t)(at[2] + c->tz);
+        if (z < 0x100 || flags & 4 || !(p[2] & 15)) continue;
+        if (z > 0x3000) z = 0x2fff;
+        const int16_t r = (int16_t)g3_rw(c, 0x14, (uint16_t)(0x896c + (z & 0xfffe)));
+        const uint16_t sx = (uint16_t)(g3_fm(x, r) + 0x70), sy = (uint16_t)(g3_fm(y, r) + 0x60);
+        if (sx >= 0xde || sy >= 0xbe) continue;
+        if (!run || run->count == 255 || s->words >= G3_MAX_WORDS) {
+            run = g3_prim(c, G3_SPARKS, 0, 0, 0);
+            if (!run) return;
+            if (s->words >= G3_MAX_WORDS) {
+                s->fail |= G3_FAIL_FULL;
+                return;
+            }
+        }
+        s->word[s->words++] = sx | (uint32_t)sy << 8 | (uint32_t)p[2] << 16;
+        ++run->count;
+        ++s->sparks;
+    }
+}
+
+/* ---- Marker lines ($D76B) ---------------------------------------------- */
+
+/* A frame of four lines and its mirror image turned about the middle of
+ * the picture. Board RAM $2B22 has the angle and, in bit 15, the switch. */
+static void g3_marker(G3Ctx *c)
+{
+    static const int16_t line[4][4] = {{200, 0, 265, 0}, {0, 250, -32, 315}, {-32, 315, 32, 315}, {0, 250, 32, 315}};
+    G3Scene *s = c->s;
+    const unsigned angle = g3_w(c, 0x2b22);
+    if (!(angle & 0x8000)) return;
+    const int a = g3_s8(g3_rb(c, 0, (uint16_t)(0x98a5 + (angle & 255))));
+    const int b = g3_s8(g3_rb(c, 0, (uint16_t)(0x98e5 + (angle & 255))));
+    const unsigned lit = g3_w(c, 0x2b26), object = g3_points_object(c, NULL);
+    uint8_t color[2];
+    color[0] = color[1] = g3_b(c, 0x2b24);
+    for (unsigned i = 0; i < 4 && !s->fail; ++i) {
+        for (unsigned side = 0; side < 2; ++side) {
+            if (i == 1 && (lit >> side & 1)) color[1 - side] = 2;
+        }
+        for (unsigned side = 0; side < 2; ++side) {
+            if (!(color[side] & 15)) continue;
+            G3Prim *p = g3_prim(c, G3_LINE, 4, 2, (uint8_t)((color[side] & 15) * 17));
+            if (!p) return;
+            p->object = (uint8_t)object;
+            for (unsigned k = 0; k < 2; ++k) {
+                const int x = line[i][2 * k], y = line[i][2 * k + 1];
+                int sx = (x * a + y * b) >> 9, sy = (x * b - y * a) >> 9;
+                if (side) {
+                    sx = -sx;
+                    sy = -sy;
+                }
+                /* One unit is one pixel at z = 256. */
+                s->word[p->first + 2 * k] = g3_pair(0x70 + sx - s->cx, 0x60 + sy - s->cy);
+                s->word[p->first + 2 * k + 1] = 256;
+            }
+        }
+    }
+    s->extra += 2600u;
+}
+
 /* ---- Object list ($AC97) --------------------------------------------- */
 
 typedef struct {
@@ -1156,11 +1409,12 @@ static void g3_objects(G3Ctx *c)
     G3Scene *s = c->s;
     uint16_t node = g3_w(c, 0x021e);
     unsigned guard = 0;
-    while (node && !s->fail) {
+    while (node) {
         if (++guard > 256) {
-            s->fail |= G3_FAIL_COMMAND;
+            s->lost |= G3_FAIL_COMMAND;
             return;
         }
+        const unsigned words = s->words, prims = s->prims, instances = s->instances;
         const uint8_t a20 = g3_b(c, (uint16_t)(node + 4)), a22 = g3_b(c, (uint16_t)(node + 5));
         const uint8_t a24 = g3_b(c, (uint16_t)(node + 6)), flags = g3_b(c, (uint16_t)(node + 7));
         uint16_t hdr = g3_w(c, (uint16_t)(node + 8));
@@ -1182,8 +1436,9 @@ static void g3_objects(G3Ctx *c)
         c->ty = y;
         c->tz = z;
         if (flags & 0x50) {
-            s->fail |= G3_FAIL_FLAGS;
-            return;
+            if (flags & 0x10) g3_sparks(c, node);
+            else g3_text(c, node);
+            goto next;
         }
         if ((flags & 2) && !(flags & 0x20)) {
             c->w4a = (flags & 1) ? 0x80fc : 0x800c;
@@ -1214,13 +1469,8 @@ static void g3_objects(G3Ctx *c)
         c->w44 = g3_b(c, (uint16_t)(node + 25));
         c->w46 = g3_b(c, (uint16_t)(node + 26));
         if ((flags & 0x20) && !c->pass1) {
-            /* $AEC2: a nonzero ($01A2) low byte draws the shape instead. */
-            if (g3_b(c, 0x01a2)) {
-                s->fail |= G3_FAIL_BILLBOARD;
-                return;
-            }
+            /* $AEC2. The first pass draws the shape instead. */
             if (c->lod16) g3_billboard(c, node, hdr);
-            if (s->fail) return;
             goto next;
         }
         {
@@ -1241,6 +1491,14 @@ static void g3_objects(G3Ctx *c)
             g3_draw(c, a20, a22, a24, depth_cue);
         }
     next:
+        if (s->fail) {
+            s->lost |= s->fail;
+            s->fail = 0;
+            ++s->skipped;
+            s->words = words;
+            s->prims = prims;
+            s->instances = instances;
+        }
         node = g3_w(c, node);
     }
 }
@@ -1527,7 +1785,8 @@ static void g3_measure(G3Scene *s)
 
 /* ---- Entry ------------------------------------------------------------ */
 
-/* Translate one launch of $01:AC1D. ram is the board RAM at launch. */
+/* Translate one launch of $01:AC1D. ram is the board RAM at launch, 32 KiB.
+ * Returns false when something was left out of the scene (fail). */
 static bool gpu3d_render(const SrGsu *g, const uint8_t *ram, G3Scene *s)
 {
     static G3Ctx ctx;
@@ -1536,34 +1795,38 @@ static bool gpu3d_render(const SrGsu *g, const uint8_t *ram, G3Scene *s)
     c->ram = ram;
     c->s = s;
     s->words = s->prims = s->instances = 0;
-    s->fail = 0;
+    s->fail = s->lost = 0;
+    s->skipped = 0;
+    s->spare_words = G3_SPARE_WORDS;
+    s->spare_prims = G3_SPARE_PRIMS;
     s->objects = s->shapes = s->vertices = s->faces = s->hidden = 0;
     s->lines = s->dots = s->rects = s->culled = s->billboards = s->textured = 0;
     s->sprites = s->texfaces = s->flown = s->area = s->rows = 0;
+    s->letters = s->sparks = s->extra = 0;
     s->texture = 0;
-    s->clear_right = s->dots_ran = s->hud_ran = s->particles = false;
+    s->clear_right = s->dots_ran = s->hud_ran = s->particles = s->sparked = false;
     s->stars_ran = s->stars_moved = false;
     s->cx = (int16_t)g3_w(c, 0x34);
     s->cy = (int16_t)g3_w(c, 0x36);
     memcpy(c->vis, ram + 0x0e72, sizeof c->vis);
-    if (g->ram_size != 32768) {
-        s->fail |= G3_FAIL_RAM;
-        return false;
-    }
     s->clear_right = g3_b(c, 0x01b2) != 0;
     const uint16_t trail = g3_w(c, 0x019e);
     if (trail & 0x8000) g3_stars(c);
     else if (trail) g3_dots(c);
+    s->lost = s->fail;
+    s->fail = 0;
     if (g3_w(c, 0x01a0) & 8) {
         c->pass1 = true;
         g3_objects(c);
     }
     c->pass1 = false;
-    if (!s->fail) g3_objects(c);
+    g3_objects(c);
+    s->spare_words = s->spare_prims = 0;
     if (g3_b(c, 0x021c)) g3_hud(c);
-    if (g3_w(c, 0x2b22) & 0x8000) s->fail |= G3_FAIL_D76B;
+    g3_marker(c);
     s->particles = g3_w(c, 0x1a28) != 0;
-    if (!s->fail) g3_measure(s);
+    g3_measure(s);
+    s->fail |= s->lost;
     return !s->fail;
 }
 
@@ -1591,6 +1854,10 @@ static void gpu3d_commit(SrGsu *g, const G3Scene *s)
     }
     G3_STW(0x01a2, 0);
     if (s->hud_ran) G3_STW(0x019c, 0);
+    if (s->sparked) {
+        memcpy(ram + G3_PARTICLE_RAM, g3_particle, sizeof g3_particle);
+        G3_STW(0x01fe, s->spark_seed);
+    }
     if (s->particles) {
         /* $D624: age the 300 records of 14 bytes at $1AAC. */
         for (unsigned i = 0; i < 300; ++i) {

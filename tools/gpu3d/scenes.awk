@@ -1,4 +1,4 @@
-# Native and fallback launches of $01:AC1D per scene of a host route.
+# Complete and incomplete launches of $01:AC1D per scene of a host route.
 #   awk -f tools/gpu3d/scenes.awk build/host/corneria.log build/gpu3d/launches.csv
 #   awk -f tools/gpu3d/scenes.awk build/host/campaign.log build/gpu3d/launches.csv
 # The first file is the route's host log (tools/host/corneria.sh or
@@ -38,20 +38,20 @@ FNR == 1 {
     launches[scene]++
     if ($4 == 1) native[scene]++
     else {
-        fallback[scene]++
+        incomplete[scene]++
         why[scene, $5]++
         if (!((scene, $5) in seen)) { seen[scene, $5] = 1; reasons[scene] = reasons[scene] " " $5 }
     }
     total++; if ($4 == 1) totalNative++
 }
 END {
-    printf "%s route: %d launches, %d native, %d fallbacks\n", route, total, totalNative, total - totalNative
-    printf "%-12s %8s %7s %9s  %s\n", "scene", "launches", "native", "fallback", "fail bits (count)"
+    printf "%s route: %d launches, %d complete, %d incomplete\n", route, total, totalNative, total - totalNative
+    printf "%-12s %8s %8s %10s  %s\n", "scene", "launches", "complete", "incomplete", "fail bits (count)"
     for (i = 1; i <= scenes; i++) {
         s = order[i]
         line = ""
         m = split(reasons[s], r, " ")
         for (j = 1; j <= m; j++) line = line sprintf(" %s(%d)", r[j], why[s, r[j]])
-        printf "%-12s %8d %7d %9d %s\n", s, launches[s], native[s], fallback[s], line
+        printf "%-12s %8d %8d %10d %s\n", s, launches[s], native[s], incomplete[s], line
     }
 }

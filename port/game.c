@@ -60,8 +60,15 @@ static void status(void)
     g_sf.display = RtlGamePpuDisplayState();
 }
 
+#if SF_CLOCKS
+static void current_block(void);
+#else
+#define current_block() ((void)0)
+#endif
+
 static _Noreturn void fail(unsigned reason)
 {
+    current_block();
     status();
     g_sf.failure = reason;
     printf("SF error %u at %lu PC %06lx\n%06lx -> %06lx M/X %lu S %04lx\n"
@@ -182,17 +189,69 @@ static void interrupt(uint32_t vector)
 /* Fast negative check for idle blocks. A collision can only cause an
  * extra visit. The exact 24-bit cases below still decide what to do.
  * Keep the site list in one place for the filter and dispatch. */
-enum { kSyncWait = 0x7e4efd, kDeferredWait = 0x7e4f3a };
+enum { kSyncWait = 0x7e4efd, kDeferredWait = 0x7e4f3a, kLineWait = 0x03bd97 };
 #define SF_IPL_SITES(X) X(0x03b15e) X(0x03b226)
 #define SF_SYNC_SITES(X) X(0x1ff524) X(0x1ff532)
 #define SF_DELAY_SITES(X) X(0x1ff52b)
 #define MARK_SITE(addr) [(addr) & 255] = 1,
 static const uint8_t scheduled[256] SNESRECOMP_HOT_DATA = {
-    MARK_SITE(kSyncWait) MARK_SITE(kDeferredWait)
+    MARK_SITE(kSyncWait) MARK_SITE(kDeferredWait) MARK_SITE(kLineWait)
     SF_IPL_SITES(MARK_SITE)
     SF_SYNC_SITES(MARK_SITE) SF_DELAY_SITES(MARK_SITE)
 };
 #undef MARK_SITE
+
+/* $03:BD97, the loop of WaitV: read the beam until its line (low byte) is
+ * the one in $16DB. The map, the briefing and every fade wait here, often
+ * for most of a frame. The runtime moves the beam 32 clocks per read, so
+ * a wait took up to 11,000 laps. Put the beam just before that line and
+ * charge the clocks instead. The guest's own read then ends the loop. A
+ * line that already went by takes a display frame, as on the console. */
+static uint32_t beam_clock;
+
+/* Guest clocks since the period began, with the CPU's part of a launch
+ * that is still running. */
+static uint32_t guest_clock(void)
+{
+#if SF_CLOCKS
+    return sr_gsu_elapsed(&timing) + (timing.running ? timing.concurrent - timing.overlap_start : 0u);
+#else
+    return 0;
+#endif
+}
+
+static __attribute__((noinline)) void wait_for_line(void)
+{
+#if defined(SF_HOST)
+    static int off = -1;
+    if (off < 0) off = getenv("SF_LINE_WAIT_OFF") != NULL;
+    if (off) return;
+#endif
+    enum { LINE = SR_GSU_LINE_CLOCKS, LINES = SR_GSU_LINES, READ = 32 };
+    const unsigned want = g_ram[0x16db];
+    /* The beam moves with the code that ran since it was last set. */
+    const uint32_t clock = guest_clock();
+    const uint32_t ran = clock >= beam_clock ? clock - beam_clock : 0u;
+    unsigned now = (g_snes->vPos * LINE + g_snes->hPos + ran) % (LINE * LINES);
+    for (bool waited = false;; waited = true) {
+        for (unsigned line = want; line < LINES; line += 256) {
+            const unsigned first = line * LINE;
+            if (now + READ >= first + LINE) continue;
+            /* The next read samples the beam one step further on. */
+            const unsigned at = now + READ < first ? first - READ : now;
+            snes_setBeamPosition(g_snes, (uint16_t)(at % LINE), (uint16_t)(at / LINE));
+#if SF_CLOCKS
+            *(pending.charge == OVERLAPPED_BLOCK ? &timing.concurrent : &timing.cpu) += at - now;
+#endif
+            beam_clock = guest_clock();
+            return;
+        }
+        /* An interrupt cannot wait for a display frame. */
+        if (!waited && !inside_irq && !g_cpu.emulation) cpu_yield_execution(suspend, NULL);
+        now = 0;
+        if (waited) return;
+    }
+}
 
 /* The common launch immediately polls GO. The renderer instead calls
  * $7E:4F4C for CPU work before its poll. Interleave small slices until
@@ -230,6 +289,9 @@ static void checkpoint(CpuState *cpu, uint32_t pc)
             break;
         SF_SYNC_SITES(SITE)
             RtlFinishSynchronousApuTransfer();
+            break;
+        case kLineWait:
+            wait_for_line();
             break;
         SF_DELAY_SITES(SITE)
             /* Let the SPC initialize between reset tokens. */
@@ -272,8 +334,7 @@ static inline bool try_checkpoint(const CpuState *cpu, uint32_t token)
         const uint32_t clocks = sr_clock_coarse_clocks(pending.token);
         if (clocks && clocks <= coarse.left) {
             coarse.left -= clocks;
-            pending.token = token;
-            g_sf.pc = pc;
+            pending.token = token;  /* current_block() reads the PC here */
             return true;
         }
     }
@@ -416,6 +477,7 @@ static void poll(CpuState *cpu, uint32_t pc, uint32_t address, uint32_t width)
 static void run_frame(void)
 {
     if (g_sf.ticks && RtlGameBeginActiveDisplay() < 0) fail(9);
+    beam_clock = guest_clock();
     SnesDs_CoroutineSwitch(&host_sp, game_sp);
     if (RtlGameFrameBegin() < 0) fail(5);
     int flags = RtlGameFrameComplete(RTL_GAME_FRAME_DISPATCH_NMI_IF_ENABLED);

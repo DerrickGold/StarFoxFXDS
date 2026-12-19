@@ -151,6 +151,21 @@ if [ "$POLYGONS" = 1 ]; then set -- --hook 01:a681; fi
 if [ "$CAMERA_PROBE" = 1 ]; then
     set -- "$@" --hook 01:8a4b --hook 01:8d7e --hook 01:8de4
 fi
+# GPU3D=1 draws the shapes natively (port/gpu3d.h). Translate every launch
+# of the Super FX but the renderer's, $01:AC1D.
+if [ "${GPU3D:-0}" = 1 ]; then
+    run build/tools/v2regen gsu --rom "$ROM" --out /dev/null --report "$tmp/launches.json"
+    entries=$(sed -n '/"entries"/,/]/s/^ *\([0-9][0-9]*\),*$/\1/p' "$tmp/launches.json")
+    case " $(echo $entries) " in
+        *" 109597 "*) ;;
+        *) echo "The Super FX renderer at 01:AC1D was not found in $ROM." >&2; exit 1 ;;
+    esac
+    for entry in $entries; do
+        if [ "$entry" != 109597 ]; then
+            set -- "$@" --entry "$(printf '%02x:%04x' $((entry / 65536)) $((entry % 65536)))"
+        fi
+    done
+fi
 case "${GSU_CLUSTERS:-0}" in
     0) ;;
     1) set -- "$@" --experimental-page-clusters ;;
@@ -265,8 +280,12 @@ if [ "$mode" = regen ]; then build_core; exit 0; fi
 # GPU3D=1 also lends VRAM bank D to the 3D engine as texture memory and
 # bank G as texture palettes (SNESDS_3D_TEXTURES); the ARM7 sample cache
 # keeps bank C. The ARM7 build reads the same flags. GPU3D_TEXTURES=0
-# keeps both banks as before: textured launches fall back.
+# keeps both banks as before, without any textured object.
 if [ "${GPU3D:-0}" = 1 ] && [ "${GPU3D_TEXTURES:-1}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_3D_TEXTURES=1"; fi
+# The game sends one sound effect at a time and asks once per tick ($02:8E8E)
+# whether the sound driver has taken it. Answer from the ARM7's last reply
+# instead of waiting 5.8 ms for a new one (snesrecomp-nds PORTING.md).
+export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_RELAXED_PORTS=1"
 if [ "${AUDIO_STATS:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_ARM7_PCM_STATS=1"; fi
 stage "Compiling the stock ARM9 core and ARM7 audio"
 run go -C "$SNESDS_ROOT" build -o "$SNESDS_TOOL" ./cmd/snesds
@@ -276,7 +295,7 @@ run sh "$SNESDS_ROOT/tools/build_arm7.sh"
 if [ "${GPU3D:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_3D_LAYER=1"; fi
 if [ "${TILT:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_VIDEO_MODE2_TILT=1"; fi
 if [ "${PRESENT:-0}" = 1 ]; then
-    export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_PRESENT_ON_CHANGE=1"
+    export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_PRESENT_ON_CHANGE=1 -DSNESDS_PRESENT_DEFER_VRAM=3"
     export SNESDS_PORT_DEFS="${SNESDS_PORT_DEFS:-} -DSF_PRESENT=1"
 fi
 if [ "$CLOCKS" = 1 ]; then

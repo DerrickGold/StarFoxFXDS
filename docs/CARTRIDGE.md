@@ -2788,6 +2788,56 @@ the pitch table (32 KiB) and about 4.4 KB of ARM7 code. ARM7's own 96 KiB is
 full except for its stacks. Moving the code into VRAM bank C would take about
 4 KiB from a sample cache that has been measured 99% full. Not tried.
 
+### Waiting, sound replies and message text
+
+Four things held the game up in places where little was being drawn
+(12-18, emulator only):
+
+- **The last picture.** A game that was late still waited for the VBlank of
+  the picture before. It now runs on and captures a later frame
+  (`SNESDS_PRESENT_SKIP_LATE`). Scenes go to the DS 3D engine at their own
+  flip, from two buffers, because sending one while a swap was pending waited
+  for the same VBlank.
+- **Sound replies.** `$02:8E8E` sends one effect at a time and asks `$2143`
+  once per tick whether the driver took the last one. Each live answer
+  stopped the ARM9 for about 5.8 ms until the ARM7 had caught up, 108 times
+  in 1,200 ticks of the busy flight. `SNESDS_RELAXED_PORTS=1` answers from the
+  ARM7's last published reply when that is newer than the game's last write.
+- **Message text.** The Super FX text programs (`$01:B4EE`, `$01:B529`,
+  `$01:B509`) drew the open message again pixel by pixel for every picture.
+  [text.h](../port/text.h) does it natively. Board RAM, instruction count and
+  the registers left behind equal the original's in 2,602 recorded runs.
+- **The beam.** The wait at `$03:BD97` polled the beam position, which moves
+  in coarse steps here, for thousands of rounds on the map and the briefing.
+  It now skips to the line it waits for.
+
+Guest ticks per second in the timed stock interpreter, the same recorded
+input on both cartridges. Full speed is 60.1.
+
+| Scene | Ticks | Before | After |
+| --- | --- | ---: | ---: |
+| Training, no input | 1160-2030 | 55.1 | 60.2 |
+| Training, steering and firing | 1160-8000 | 49.4 | 57.4 |
+| The same, busiest part | 2400-3600 | 49.1 | 59.2 |
+| The same, through a ring with its number | 2424-2458 | 29.0 | 55.1 |
+| Controls screen | 1100-1500 | 31.7 | 46.0 |
+| Mission map | 1800-1960 | 21.5 | 58.4 |
+| Planet zoom | 1960-2050 | 20.6 | 24.4 |
+| Briefing | 2050-3000 | 19.0 to 21.0 | 60.1 |
+
+Training still drops to 52 to 55 in ticks 4000-6000 and 8800-10400. Final
+free heap went from 29,340 to 82,300 bytes: the original 3D program left the
+cartridge, and the second scene buffer took back 15 KB. The scripted
+Training flight sent all of its 826 sound effects. 787 of them started in the
+tick they were asked for, and the longest wait was 90 ms, against 75 ms with
+live replies. That count is from an earlier build of this round, before a
+reset or upload also dropped old replies.
+
+The planet zoom before the briefing is the slowest part left. Its Super FX
+program, `$01:B807`, is still translated code, like `$01:840A`, `$01:CC59`
+and `$01:D68B`. The debriefing has no recorded route and was not measured.
+Sound was not listened to on hardware.
+
 ### Static callback coverage
 
 Shooting in Corneria used to stop the game with `SF error 1`. The trap
@@ -2927,8 +2977,8 @@ Paths not taken:
   BG2 only. The shared renderer maps these with `SNESDS_VIDEO_MODE3`, which
   this port enables. Without it the DS showed only the sprites over the
   backdrop. On the stock emulator the static map at tick 2556 matched the
-  host frame pixel for pixel at 5-bit color. No DS capture of the cut, the
-  zoom or the briefing has been checked yet.
+  host frame pixel for pixel at 5-bit color. DS captures of the zoom
+  and the briefing looked right on 12-18; the cut has not been checked.
 - Early flight reaches the measurement window. Later indirect calls,
   audio quality, picture parity and hardware timing remain unverified. Retain the dispatch guards when extending coverage.
 
