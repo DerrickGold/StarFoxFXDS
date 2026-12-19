@@ -2970,27 +2970,40 @@ code.
   to the translated code because an interrupt or the end of a drawing was due,
   and the slowest second of stage 1 stayed at 52 FPS. Now it does its work first and lets the time
   pass afterwards, with each interrupt at its own moment.
-- **Sound replies.** A read while the ARM7 was still behind waited for it,
-  0.66 ms per tick on average in stage 2. The game now sees "not yet", as it
-  could on a console, and asks again in the next frame, once the ARM7 has
-  taken the command from its queue (`SNESDS_RELAXED_PORTS=1`).
+- **Sound replies.** The only read of `$2143` at `$02:8EB9` compares the reply
+  with the last command in `$1F51`. A mismatch leaves game state unchanged
+  and the game asks again on the next tick. With `SNESDS_RELAXED_PORTS=1`
+  and `SNESDS_EARLY_ECHO_MASK=0x08`, the first poll can return a mismatch
+  immediately. If work is pending, a match can return early only after
+  ARM7 verifies that the sound driver copied this particular write back to
+  the port. The routine for `$2140` resends the command on mismatch, so
+  that port stays synchronous.
 
-Timed stock interpreter, the same recorded input with a full shield. "Before"
-is the cartridge with only the stop fixed. Full speed is 60.1.
+**Measured impact of verified replies.** The stock 4 MiB melonDS interpreter
+ran with timed ARM9 caches and a full shield. Both builds include the stage
+fix and all the game optimizations above. The comparison holds the controller
+value at game entry identical on every tick because the same key script
+can produce different X/Y inputs. The baseline has relaxed ports with the
+early echo mask off. Each window covers 3,000 updates. The low is the slowest
+60 consecutive updates, checking every starting tick. Full speed is 60.1 FPS.
 
-| | Stage 2, ticks 5600-8600 | | Stage 1, ticks 9600-12600 | |
-| --- | ---: | ---: | ---: | ---: |
-| | Before | After | Before | After |
-| Average | 56.3 FPS | 59.7 FPS | 57.2 FPS | 60.1 FPS |
-| Slowest 60 ticks | 49.8 FPS | 54.6 FPS | 48.3 FPS | 58.7 FPS |
-| ARM9 work per tick (16.6 ms available) | 17.29 ms | 15.51 ms | 17.01 ms | 13.48 ms |
+| Flight | Echo mask | Average FPS | Low FPS | ARM9 ms per update | Audio sync calls |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Stage 2, ticks 5600–8600 | Off | 59.56 | 53.47 | 15.42 | 276 |
+| Stage 2, ticks 5600–8600 | **0x08** | **60.10** | **56.30** | **13.65** | **10** |
+| Stage 1, ticks 9600–12600 | Off | 60.10 | 56.94 | 13.48 | 206 |
+| Stage 1, ticks 9600–12600 | **0x08** | **60.09** | **58.53** | **12.23** | **4** |
 
-A DS is slower than this emulator, so the spare time matters more than the
-average. Training, steering and firing, runs at 60.1 FPS over ticks 1160-8000.
-All 940 sound effects of that flight were sent, 906 in the tick they were
-asked for, and the longest wait was 4 ticks. Final free heap is 232,668
-bytes: 149,476 in the cartridge of the section above, 281,572 before the busy
-blocks became C.
+The earlier reports sampled every tenth start. That method gives 54.56 to
+57.30 FPS in stage 2 and 57.20 to 58.53 FPS in stage 1. The corrected build
+left 232,540 bytes free on ARM9. These figures have not been verified on a DS.
+
+During the first 13,480 Training updates, the corrected build and the earlier
+synchronized-match implementation sent the same 1,833 bytes to port 3.
+All 914 nonzero commands received a matching echo. Four repeats had no
+intervening zero echo, down from six at the same input positions. The
+driver can suppress such repeats. An echo confirms delivery, and playback
+timing can still vary.
 
 `sh tools/objects/check.sh` runs the native passes and the translated ones
 side by side in all 19 stages and compares memory, registers and flags. The
@@ -3007,17 +3020,8 @@ average. One thing is missing: in two pictures at the start of the stage,
 while the cockpit moves past the eye, the original fills the lowest rows with
 one face and the native renderer leaves them black.
 
-Paths not taken:
+**Other approaches tested**
 
-- Sound replies before the ARM7 has taken the command
-  (`SNESDS_EARLY_ECHO_MASK=0x08`). `$2143` qualifies: `$02:8EB9` is its only
-  read in the ROM, compares with the byte last sent (`$1F51`) and changes
-  nothing on a mismatch. `$2140` does not, because its routine sends the
-  command again. With `snesrecomp-nds` `392e2ba` the option costs time. A
-  matching reply waits for all queued sound work, since it could answer an
-  older command, and the slowest 60 ticks of stage 2 fall to 50.1 FPS. A
-  library version that proves which command a reply answers reached 57.4 FPS
-  and 13.63 ms per tick. It is not released.
 - One loop over the objects instead of five. The passes run at different
   moments of an update and each uses what the one before wrote.
 - More blocks as C. At one run in two ticks (1,215 blocks instead of 769) the

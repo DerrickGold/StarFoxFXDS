@@ -318,15 +318,10 @@ if [ "$mode" = regen ]; then build_core; exit 0; fi
 # keeps bank C. The ARM7 build reads the same flags. GPU3D_TEXTURES=0
 # keeps both banks as before, without any textured object.
 if [ "${GPU3D:-0}" = 1 ] && [ "${GPU3D_TEXTURES:-1}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_3D_TEXTURES=1"; fi
-# The game sends one sound effect at a time and asks once per tick ($02:8E8E)
-# whether the sound driver has taken it. Answer from the ARM7's last reply
-# instead of waiting 5.8 ms for a new one (snesrecomp-nds PORTING.md).
-# SNESDS_EARLY_ECHO_MASK=0x08 would be allowed as well: $02:8EB9, the only
-# read of $2143 in the ROM, compares with the byte last sent ($1F51) and
-# changes nothing on a mismatch. It is off because snesrecomp-nds 392e2ba
-# then waits for all queued sound work before each matching reply, and the
-# slowest second of stage 2 falls from 54.6 to 50.1 FPS.
-export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_RELAXED_PORTS=1"
+# The only $2143 poll ($02:8EB9) compares against the last command
+# ($1F51) and retries next tick on mismatch. ARM7 can verify a direct
+# echo of that write. Keep $2140 synchronous because it resends on mismatch.
+export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_RELAXED_PORTS=1 -DSNESDS_EARLY_ECHO_MASK=0x08"
 if [ "${AUDIO_STATS:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_ARM7_PCM_STATS=1"; fi
 stage "Compiling the stock ARM9 core and ARM7 audio"
 run go -C "$SNESDS_ROOT" build -o "$SNESDS_TOOL" ./cmd/snesds
