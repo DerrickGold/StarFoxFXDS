@@ -2659,7 +2659,9 @@ from `$1F:D32F` to the callback `$00:F99F`, which only discovery or
 `recomp/static-callbacks.txt` supplies. Keep `DISCOVERY=1`.
 
 The same change reduced the image. The fitted cartridge has 53,468 bytes
-of final free heap instead of 28,188. Training with no input ran at 50.79
+of final free heap instead of 28,188. (The background tilt and the
+renderer that lets the DS engine transform the points came later. With
+both, 29,340 bytes are free.) Training with no input ran at 50.79
 FPS instead of 51.03 over ticks 1160-2030 in the timed interpreter.
 
 #### Packed options and speed

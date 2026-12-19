@@ -40,7 +40,17 @@
 #include "snesrecomp/platform_hooks.h"
 #define G3_ROM_COPY(offset, dest, size) sr_platform_rom_copy(offset, dest, size)
 #endif
+#if !defined(SF_HOST)
+/* The adapter is built small, in Thumb. The renderer runs once per picture
+ * over every point and face: ARM code has the long multiplies it needs. */
+#pragma GCC push_options
+#pragma GCC target("arm")
+#pragma GCC optimize("O2")
 #include "gpu3d.h"
+#pragma GCC pop_options
+#else
+#include "gpu3d.h"
+#endif
 #if SF_GPU3D_ORACLE
 #include "sf_gpu3d_oracle.h"
 #endif
@@ -73,7 +83,7 @@ void SnesDs_VideoHwRequestPresent(void);
 /* Readable with melonds-stock --dump, like g_sf. */
 volatile struct {
     uint32_t launches, native, fallbacks, fail_bits, flips, submitted, hidden_flips;
-    uint32_t prims, peak_prims, peak_verts, billboards, textured;
+    uint32_t prims, peak_prims, peak_words, billboards, textured;
     uint32_t render_ticks, peak_render_ticks, submit_ticks, peak_submit_ticks, owed, modelled;
     uint32_t early_swaps, screen_fallbacks, foreign_flips;
     /* Drawn billboards and textured faces, texture palette uploads and
@@ -96,10 +106,10 @@ static struct {
 
 static uint32_t sf_g3_model(const G3Scene *s)
 {
-    /* Fitted to the 1282 native launches of the host training replay from
-     * power-on (tools/gpu3d/README.md); within 6% per scene. */
-    return 39876u + 57u * s->vertices + 511u * s->faces + 1060u * s->lines +
-           s->area * 9u / 4u + 65u * s->rows + 4900u * s->culled + (s->stars_ran ? 9512u : 0u);
+    /* Fitted to every native launch of two host replays from power-on
+     * (tools/gpu3d/README.md). */
+    return 42270u + 187u * s->vertices + 383u * s->faces + 627u * s->lines + s->area * 277u / 128u +
+           51u * s->rows + 4975u * s->culled + 2900u * s->flown + (s->stars_ran ? 9796u : 0u);
 }
 
 static bool sf_g3_wanted(void)
@@ -235,7 +245,7 @@ static bool sf_g3_launch(SrGsu *g)
     g_sf_gpu3d.sprites += s->sprites;
     g_sf_gpu3d.texfaces += s->texfaces;
     if (s->prims > g_sf_gpu3d.peak_prims) g_sf_gpu3d.peak_prims = s->prims;
-    if (s->verts > g_sf_gpu3d.peak_verts) g_sf_gpu3d.peak_verts = s->verts;
+    if (s->words > g_sf_gpu3d.peak_words) g_sf_gpu3d.peak_words = s->words;
     return true;
 }
 
@@ -286,36 +296,59 @@ static unsigned sf_gsu_step(SrGsu *g, unsigned budget)
 }
 
 #if !defined(SF_HOST)
+#pragma GCC push_options
+#pragma GCC target("arm")
+#pragma GCC optimize("O2")
 /* BG1's scroll at the flip, as a signed offset of the picture. */
 static int sf_g3_hofs, sf_g3_vofs;
 
-/* Camera space, row vectors: screen x = 16 + cx + 256 x / z and
- * y = cy + 256 y / z on the 256x192 DS viewport. A multiplier of 384
- * keeps both axes integral. Clip z puts the near plane at z = 16. */
-static void sf_g3_camera(const G3Scene *s)
+/* Matrices are for row vectors, with 12 fraction bits. The position matrix
+ * takes a point to camera space in units of 8, and the projection to the
+ * 256x192 DS viewport: x = 16 + cx + 256 x / z, y = cy + 256 y / z. Clip z
+ * puts the near plane at z = 16. */
+static void sf_g3_project(const m4x4 *m)
 {
-    const int32_t f = 256, cx = 16 + s->cx - sf_g3_hofs, cy = s->cy - sf_g3_vofs;
-    const m4x4 m = {{
-        3 * f * 4096, 0, 0, 0,
-        0, -4 * f * 4096, 0, 0,
-        3 * (cx - 128) * 4096, 4 * (96 - cy) * 4096, 384 * 4096, 384 * 4096,
-        0, 0, -768 * 16, 0,
-    }};
-    glMatrixMode(GL_PROJECTION);
-    glLoadMatrix4x4(&m);
+    MATRIX_CONTROL = GL_PROJECTION;
+    for (unsigned i = 0; i < 16; ++i) MATRIX_LOAD4x4 = m->m[i];
+    MATRIX_CONTROL = GL_POSITION;
 }
 
-/* Picture pixels: x + 16 and y on the DS screen. */
+static void sf_g3_camera(const G3Scene *s)
+{
+    const int32_t cx = 16 + s->cx - sf_g3_hofs, cy = s->cy - sf_g3_vofs;
+    const m4x4 m = {{
+        6144, 0, 0, 0,
+        0, -8192, 0, 0,
+        24 * (cx - 128), 32 * (96 - cy), 3072, 3072,
+        0, 0, -768 * 16, 0,
+    }};
+    sf_g3_project(&m);
+}
+
+/* Picture pixels, for VTX_XY: x + 16 and y on the DS screen. */
 static void sf_g3_screen(void)
 {
     const m4x4 m = {{
         32 * 4096, 0, 0, 0,
         0, -(4096 * 4096 / 96), 0, 0,
         0, 0, 0, 0,
-        -3584, 4096, 0, 4096,
+        -32 * (112 + sf_g3_hofs), 4096 + sf_g3_vofs * 128 / 3, 0, 4096,
     }};
-    glMatrixMode(GL_PROJECTION);
-    glLoadMatrix4x4(&m);
+    sf_g3_project(&m);
+    MATRIX_IDENTITY = 0;
+}
+
+/* VTX_10 has 6 fraction bits and VTX_16 has 12. flown: the two words of a
+ * face that left its shape, or NULL. */
+static void sf_g3_model_matrix(const G3Object *o, const uint32_t *flown)
+{
+    static const uint32_t still[2];
+    if (!flown) flown = still;
+    const int32_t k = o->wide ? 64 : o->scale;
+    for (unsigned i = 0; i < 9; ++i) MATRIX_LOAD4x3 = k * o->C[i];
+    MATRIX_LOAD4x3 = (o->t[0] + 2 * (int16_t)flown[0]) * 256;
+    MATRIX_LOAD4x3 = (o->t[1] + 2 * ((int32_t)flown[0] >> 16)) * 256;
+    MATRIX_LOAD4x3 = (o->t[2] + 2 * (int16_t)flown[1]) * 256;
 }
 
 static inline uint16_t sf_g3_mix(uint16_t a, uint16_t b)
@@ -357,8 +390,103 @@ static unsigned sf_g3_palette(const uint16_t *cgram)
     return slot;
 }
 
-/* Send one scene to the geometry engine. Colours come from CGRAM now
- * (at the flip). */
+/* Polygon attributes and colour of a COLR byte. With blending off, a
+ * translucent polygon over one with the same ID is skipped, which matters
+ * only for a different colour: every byte in use has its own ID, 1..47 in
+ * order of use. Each textured primitive takes the next of IDs 48..63 in
+ * turn, so it is drawn over an overlapping textured one. */
+enum {
+    G3_FLAT_IDS = 47,
+    G3_TEXTURE_ID = 48,
+    G3_FORMAT = POLY_CULL_NONE | POLY_RENDER_FAR_POLYS | POLY_RENDER_1DOT_POLYS,
+};
+typedef struct {
+    uint32_t format, colour;
+} G3Style;
+typedef struct {
+    const uint16_t *cgram;
+    unsigned used;
+    G3Style style[G3_FLAT_IDS + 1];
+    uint8_t of[256];  /* 0: not seen yet, else the index in style */
+    /* What the geometry engine holds. */
+    uint32_t type, format, colour, texture;
+} G3Pen;
+
+static G3Style *sf_g3_new_style(G3Pen *pen, unsigned byte)
+{
+    const unsigned lo = byte & 15u, hi = byte >> 4;
+    /* Two nibbles are a checkerboard: their average, or half alpha when
+     * every other pixel is transparent. */
+    const uint16_t colour = lo == hi || !hi ? pen->cgram[lo] : sf_g3_mix(pen->cgram[lo], pen->cgram[hi]);
+    const unsigned id = pen->used++ % G3_FLAT_IDS + 1u;
+    pen->of[byte] = (uint8_t)id;
+    pen->style[id] = (G3Style){G3_FORMAT | POLY_ALPHA(hi ? 30 : 16) | POLY_ID(id), colour & 0x7fffu};
+    return &pen->style[id];
+}
+
+/* Start polygons of one type. Attributes take effect at BEGIN, and a
+ * strip always needs its own. */
+static inline void sf_g3_begin(G3Pen *pen, uint32_t type, uint32_t format)
+{
+    if (type == pen->type && format == pen->format && type != GL_TRIANGLE_STRIP) return;
+    if (format != pen->format) GFX_POLY_FORMAT = format;
+    GFX_BEGIN = type;
+    pen->type = type;
+    pen->format = format;
+}
+
+static inline void sf_g3_flat(G3Pen *pen, uint32_t type, unsigned byte)
+{
+    const unsigned at = pen->of[byte];
+    const G3Style *style = at ? &pen->style[at] : sf_g3_new_style(pen, byte);
+    if (pen->texture) GFX_TEX_FORMAT = pen->texture = 0;
+    sf_g3_begin(pen, type, style->format);
+    if (style->colour != pen->colour) GFX_COLOR = pen->colour = style->colour;
+}
+
+static inline void sf_g3_corner(const uint32_t *w, bool wide, unsigned i)
+{
+    if (wide) {
+        GFX_VERTEX16 = w[2 * i];
+        GFX_VERTEX16 = w[2 * i + 1];
+    } else {
+        GFX_VERTEX10 = w[i];
+    }
+}
+
+static inline uint32_t sf_g3_xy(int x, int y)
+{
+    return (uint16_t)x | (uint32_t)(uint16_t)y << 16;
+}
+
+/* Pixels of a run: upright segments one or two pixels long. */
+static void sf_g3_points(G3Pen *pen, const G3Object *o, const uint32_t *w, unsigned count)
+{
+    for (; count; --count, w += 2) {
+        sf_g3_flat(pen, GL_TRIANGLES, (w[1] >> 24 & 15u) * 17u);
+        const int32_t x = (int16_t)w[0], y = (int32_t)w[0] >> 16, z = (int16_t)w[1];
+        const int32_t depth = (x * o->C[2] + y * o->C[5] + z * o->C[8]) >> 15;
+        const int32_t size = (depth * (int32_t)(w[1] >> 16 & 255u) + 128) >> 8;
+        uint32_t down = 0;
+        for (unsigned i = 0; i < 3; ++i)
+            down |= ((uint32_t)((size * o->C[3 * i + 1] + 16384) >> 15) & 1023u) << (10 * i);
+        GFX_VERTEX16 = w[0];
+        GFX_VERTEX16 = w[1];
+        GFX_VERTEX_DIFF = 0;
+        GFX_VERTEX_DIFF = down;
+    }
+}
+
+static void sf_g3_square(int x0, int y0, int x1, int y1)
+{
+    GFX_VERTEX_XY = sf_g3_xy(x0, y0);
+    GFX_VERTEX_XY = sf_g3_xy(x1, y0);
+    GFX_VERTEX_XY = sf_g3_xy(x1, y1);
+    GFX_VERTEX_XY = sf_g3_xy(x0, y1);
+}
+
+/* Send one scene to the geometry engine, which transforms, projects and
+ * clips it. Colours come from CGRAM now (at the flip). */
 static void sf_g3_submit(const G3Scene *s)
 {
     static bool powered;
@@ -370,178 +498,120 @@ static void sf_g3_submit(const G3Scene *s)
         powered = true;
     }
     const u32 start = SnesDs_Clock();
-    const uint16_t *cgram = g_snes->ppu->cgram + 112;
+    static G3Pen pen;
+    pen.cgram = g_snes->ppu->cgram + 112;
+    pen.used = 0;
+    memset(pen.of, 0, sizeof pen.of);
+    pen.type = pen.format = pen.colour = pen.texture = ~0u;
     /* The 3D layer follows BG1's scroll (one value per frame, wrapping at
      * the 256-pixel map). */
     sf_g3_hofs = (int)((g_snes->ppu->hScroll[0] + 128u) & 255u) - 128;
     sf_g3_vofs = (int)((g_snes->ppu->vScroll[0] + 128u) & 255u) - 128;
     glViewport(0, 0, 255, 191);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    GFX_TEX_FORMAT = 0;
-    uint32_t texture = 0;
-    unsigned palette = 0;
-    for (unsigned k = 0; k < s->prims; ++k)
-        if (s->prim[k].kind == G3_TEXPOLY || s->prim[k].kind == G3_SPRITE) {
-            palette = sf_g3_palette(cgram);
+    if (s->sprites | s->texfaces) GFX_PAL_FORMAT = sf_g3_palette(pen.cgram) * 2u;  /* 16-byte units */
+    /* Else the loaded object; FLOWN is a matrix for one face. */
+    enum { NOTHING = -2, SCREEN = -1, FLOWN = G3_NO_OBJECT + 1 };
+    int space = NOTHING;
+    unsigned texture_ids = 0;
+    for (const G3Prim *p = s->prim, *end = p + s->prims; p < end; ++p) {
+        const uint32_t *w = &s->word[p->first];
+        const G3Object *o = NULL;
+        const int want = p->object == G3_NO_OBJECT ? SCREEN : p->object;
+        const unsigned n = p->count;
+        if (want != SCREEN) o = &s->object[want];
+        if (want != space || p->moved) {
+            if (want == SCREEN) sf_g3_screen();
+            else if (space < 0) sf_g3_camera(s);
+            const uint32_t *flown = NULL;
+            if (p->moved) flown = w + (o->wide ? 2u * n : n) + (p->kind == G3_TEXPOLY ? n : 0u);
+            if (o) sf_g3_model_matrix(o, flown);
+            space = p->moved ? FLOWN : want;
+            pen.type = ~0u;
+        }
+        if (p->kind == G3_TEXPOLY || p->kind == G3_SPRITE) {
+            /* Sheet p->color at p->color * 16 KiB of slot 0: 256 x 128
+             * texels, 4 bits, texel 0 transparent; rows wrap like the
+             * GSU's bank. */
+            const uint32_t sheet = (uint32_t)p->color * (16384u >> 3) | (1u << 17) | (5u << 20) |
+                                   (4u << 23) | (3u << 26) | (1u << 29);
+            if (sheet != pen.texture) GFX_TEX_FORMAT = pen.texture = sheet;
+            /* White keeps the texel colour. */
+            if (pen.colour != 0x7fff) GFX_COLOR = pen.colour = 0x7fff;
+            const unsigned id = G3_TEXTURE_ID + texture_ids++ % (64u - G3_TEXTURE_ID);
+            sf_g3_begin(&pen, n == 4 || !o ? GL_QUADS : GL_TRIANGLE_STRIP, G3_FORMAT | POLY_ALPHA(30) | POLY_ID(id));
+        }
+        switch (p->kind) {
+        case G3_POLY:
+            if (n <= 4) {
+                sf_g3_flat(&pen, n == 4 ? GL_QUADS : GL_TRIANGLES, p->color);
+                for (unsigned i = 0; i < n; ++i) sf_g3_corner(w, o->wide, i);
+                break;
+            }
+            /* Around both sides from corner 0: 0, 1, n - 1, 2, ... */
+            sf_g3_flat(&pen, GL_TRIANGLE_STRIP, p->color);
+            sf_g3_corner(w, o->wide, 0);
+            for (unsigned a = 1, b = n - 1; a <= b; ++a, --b) {
+                sf_g3_corner(w, o->wide, a);
+                if (a < b) sf_g3_corner(w, o->wide, b);
+            }
+            break;
+        case G3_LINE:
+            sf_g3_flat(&pen, GL_TRIANGLES, p->color);
+            sf_g3_corner(w, o->wide, 0);
+            sf_g3_corner(w, o->wide, 1);
+            sf_g3_corner(w, o->wide, 1);
+            break;
+        case G3_POINTS:
+            sf_g3_points(&pen, o, w, n);
+            break;
+        case G3_RECT:
+            sf_g3_flat(&pen, GL_QUADS, (p->color & 15u) * 17u);
+            sf_g3_square((int16_t)w[0], (int32_t)w[0] >> 16, (int16_t)w[1], (int32_t)w[1] >> 16);
+            break;
+        case G3_SPRITE: {
+            /* Texels (s, t)..(s + w, t + w) over the size x size square. */
+            const int x0 = (int16_t)w[0], y0 = (int32_t)w[0] >> 16, x1 = x0 + (int)w[1], y1 = y0 + (int)w[1];
+            const int s0 = (int16_t)w[2] * 16, t0 = ((int32_t)w[2] >> 16) * 16;
+            const int s1 = s0 + (int)w[3] * 16, t1 = t0 + (int)w[3] * 16;
+            GFX_TEX_COORD = TEXTURE_PACK(s0, t0);
+            GFX_VERTEX_XY = sf_g3_xy(x0, y0);
+            GFX_TEX_COORD = TEXTURE_PACK(s1, t0);
+            GFX_VERTEX_XY = sf_g3_xy(x1, y0);
+            GFX_TEX_COORD = TEXTURE_PACK(s1, t1);
+            GFX_VERTEX_XY = sf_g3_xy(x1, y1);
+            GFX_TEX_COORD = TEXTURE_PACK(s0, t1);
+            GFX_VERTEX_XY = sf_g3_xy(x0, y1);
             break;
         }
-    /* One polygon ID per colour: with blending off, a translucent
-     * polygon over the same ID is skipped, which matters only for a
-     * different colour. IDs 1..47 are handed out in order of use. Each
-     * textured primitive takes the next of IDs 48..63 in turn, so it is
-     * drawn over an overlapping textured one. */
-    enum { FLAT_IDS = 47, FIRST_TEXTURE_ID = 48 };
-    uint16_t key_of[FLAT_IDS];
-    unsigned ids = 0, texture_ids = 0;
-    int space = -1;
-    uint32_t last_fmt = 0;
-    uint16_t last_colour = 0;
-    bool open = false;
-    unsigned sent = 0;
-    for (unsigned k = 0; k < s->prims + 2u; ++k) {
-        G3Prim p;
-        G3Vert v[16];
-        if (k < s->prims) {
-            p = s->prim[k];
-            memcpy(v, &s->vert[p.first], p.count * sizeof *v);
-            if (p.kind == G3_DOT) {
-                /* One or two pixels: a 1 x h rectangle. */
-                v[1] = (G3Vert){(int16_t)(v[0].x + 1), (int16_t)(v[0].y + v[0].z), 0};
-                v[0].z = 0;
-                p.kind = G3_RECT;
-            }
-        } else {
-            /* The black side borders of the picture layer (BG1 high). */
-            p = (G3Prim){0, 2, 0, G3_RECT, G3_SCREEN, 0, 0};
-            v[0] = (G3Vert){(int16_t)(k == s->prims ? -16 : 224), 0, 0};
-            v[1] = (G3Vert){(int16_t)(k == s->prims ? 0 : 240), 192, 0};
-        }
-        const bool textured = p.kind == G3_TEXPOLY || p.kind == G3_SPRITE;
-        const unsigned lo = p.color & 15u, hi = p.color >> 4;
-        uint16_t colour;
-        unsigned alpha = 30;
-        if (textured) {
-            colour = 0x7fff;  /* modulation by white: the texel colour */
-        } else if (k >= s->prims) {
-            colour = 0;
-        } else if (!p.dither || lo == hi) {
-            colour = cgram[lo];
-        } else if (hi) {
-            colour = sf_g3_mix(cgram[lo], cgram[hi]);
-        } else {
-            colour = cgram[lo];  /* every other pixel transparent */
-            alpha = 16;
-        }
-        colour &= 0x7fffu;
-        const uint16_t key = (uint16_t)(colour | (alpha < 30 ? 0x8000u : 0u));
-        unsigned id = 0;
-        if (textured) {
-            id = FIRST_TEXTURE_ID + texture_ids++ % (64u - FIRST_TEXTURE_ID);
-        } else {
-            for (unsigned i = 0; i < ids && !id; ++i)
-                if (key_of[i] == key) id = i + 1;
-            if (!id) {
-                if (ids < FLAT_IDS) key_of[ids++] = key;
-                id = ids;
-            }
-        }
-        if ((int)p.space != space) {
-            if (open) glEnd();
-            open = false;
-            if (p.space == G3_CAMERA) sf_g3_camera(s);
-            else sf_g3_screen();
-            space = p.space;
-        }
-        const uint32_t fmt = POLY_CULL_NONE | POLY_ALPHA(alpha) | POLY_ID(id) |
-                             POLY_RENDER_FAR_POLYS | POLY_RENDER_1DOT_POLYS;
-        if (!open || fmt != last_fmt) {
-            if (open) glEnd();
-            glPolyFmt(fmt);
-            glBegin(GL_TRIANGLES);
-            open = true;
-            last_fmt = fmt;
-            last_colour = (uint16_t)~colour;
-        }
-        /* Sheet p.color at p.color * 16 KiB of slot 0: 256 x 128 texels,
-         * 4 bits, texel 0 transparent; rows wrap like the GSU's bank. */
-        const uint32_t want = textured ? (uint32_t)p.color * (16384u >> 3) | (1u << 17) | (5u << 20) |
-                                             (4u << 23) | (3u << 26) | (1u << 29)
-                                       : 0u;
-        if (want != texture) {
-            GFX_TEX_FORMAT = want;
-            texture = want;
-        }
-        if (textured) GFX_PAL_FORMAT = palette * 2u;  /* 16-byte units */
-        if (colour != last_colour) {
-            glColor(colour);
-            last_colour = colour;
-        }
-        if (p.space == G3_CAMERA) {
-            for (unsigned i = 0; i < p.count; ++i)
-                if (v[i].z > 0x2fff) v[i].z = 0x2fff;
-        } else if (sf_g3_hofs | sf_g3_vofs) {
-            const unsigned n = p.kind == G3_SPRITE ? 1u : p.kind == G3_RECT ? 2u : p.count;
+        case G3_TEXPOLY: {
+            const uint32_t *t = w + (o->wide ? 2 * n : n);
             for (unsigned i = 0; i < n; ++i) {
-                v[i].x = (int16_t)(v[i].x - sf_g3_hofs);
-                v[i].y = (int16_t)(v[i].y - sf_g3_vofs);
+                const unsigned k = n == 4 || !i ? i : i & 1 ? (i + 1) / 2 : n - i / 2;
+                GFX_TEX_COORD = TEXTURE_PACK((int16_t)t[k] * 16, ((int32_t)t[k] >> 16) * 16);
+                sf_g3_corner(w, o->wide, k);
             }
+            break;
         }
-        if (p.kind == G3_SPRITE) {
-            /* Texels (s, t)..(s + w, t + w) over the size x size square. */
-            const G3Vert a = v[0], t = v[1];
-            const int16_t x0 = a.x, y0 = a.y, x1 = (int16_t)(a.x + a.z), y1 = (int16_t)(a.y + a.z);
-            const int s0 = t.x * 16, t0 = t.y * 16, s1 = (t.x + t.z) * 16, t1 = (t.y + t.z) * 16;
-            GFX_TEX_COORD = TEXTURE_PACK(s0, t0);
-            glVertex3v16(x0, y0, 0);
-            GFX_TEX_COORD = TEXTURE_PACK(s1, t0);
-            glVertex3v16(x1, y0, 0);
-            GFX_TEX_COORD = TEXTURE_PACK(s1, t1);
-            glVertex3v16(x1, y1, 0);
-            GFX_TEX_COORD = TEXTURE_PACK(s0, t0);
-            glVertex3v16(x0, y0, 0);
-            GFX_TEX_COORD = TEXTURE_PACK(s1, t1);
-            glVertex3v16(x1, y1, 0);
-            GFX_TEX_COORD = TEXTURE_PACK(s0, t1);
-            glVertex3v16(x0, y1, 0);
-        } else if (p.kind == G3_TEXPOLY) {
-            const G3Vert *t = &s->vert[p.first + p.count];
-            for (unsigned i = 2; i < p.count; ++i) {
-                const unsigned at[3] = {0, i - 1, i};
-                for (unsigned j = 0; j < 3; ++j) {
-                    const G3Vert q = v[at[j]], u = t[at[j]];
-                    GFX_TEX_COORD = TEXTURE_PACK(u.x * 16, u.y * 16);
-                    glVertex3v16(q.x, q.y, q.z);
-                }
-            }
-        } else if (p.kind == G3_RECT) {
-            const G3Vert a = v[0], b = v[1];
-            glVertex3v16(a.x, a.y, 0);
-            glVertex3v16(b.x, a.y, 0);
-            glVertex3v16(b.x, b.y, 0);
-            glVertex3v16(a.x, a.y, 0);
-            glVertex3v16(b.x, b.y, 0);
-            glVertex3v16(a.x, b.y, 0);
-        } else if (p.kind == G3_LINE) {
-            glVertex3v16(v[0].x, v[0].y, v[0].z);
-            glVertex3v16(v[1].x, v[1].y, v[1].z);
-            glVertex3v16(v[1].x, v[1].y, v[1].z);
-        } else {
-            for (unsigned i = 2; i < p.count; ++i) {
-                glVertex3v16(v[0].x, v[0].y, v[0].z);
-                glVertex3v16(v[i - 1].x, v[i - 1].y, v[i - 1].z);
-                glVertex3v16(v[i].x, v[i].y, v[i].z);
-            }
+        default:
+            break;
         }
-        ++sent;
     }
-    if (open) glEnd();
+    /* The black side borders of the picture layer (BG1 high). */
+    if (space != SCREEN) sf_g3_screen();
+    if (pen.texture) GFX_TEX_FORMAT = 0;
+    GFX_POLY_FORMAT = G3_FORMAT | POLY_ALPHA(30) | POLY_ID(0);
+    GFX_BEGIN = GL_QUADS;
+    GFX_COLOR = 0;
+    sf_g3_square(-16, 0, 0, 192);
+    sf_g3_square(224, 0, 240, 192);
+    GFX_END = 0;
     const u32 ticks = SnesDs_Clock() - start;
     g_sf_gpu3d.submit_ticks += ticks;
     if (ticks > g_sf_gpu3d.peak_submit_ticks) g_sf_gpu3d.peak_submit_ticks = ticks;
-    g_sf_gpu3d.prims += sent;
+    g_sf_gpu3d.prims += s->prims;
     ++g_sf_gpu3d.submitted;
 }
+#pragma GCC pop_options
 #endif
 
 static void sf_g3_show(bool native)

@@ -49,6 +49,34 @@ static void g3r_plot(uint8_t *pic, int x, int y, uint8_t color, bool dither)
 
 typedef struct { double x, y, z; } G3RPoint;
 
+static int g3r_low(uint32_t w) { return (int16_t)(uint16_t)w; }
+static int g3r_high(uint32_t w) { return (int16_t)(uint16_t)(w >> 16); }
+static int g3r_ten(uint32_t w) { return (int)(w & 1023u) - (w & 512u ? 1024 : 0); }
+
+/* A model point through its object's matrix, as the DS engine does it. */
+static G3RPoint g3r_camera(const G3Object *o, double x, double y, double z)
+{
+    const double k = o->scale / 32768.0;
+    return (G3RPoint){k * (x * o->C[0] + y * o->C[3] + z * o->C[6]) + o->t[0] / 2.0,
+                      k * (x * o->C[1] + y * o->C[4] + z * o->C[7]) + o->t[1] / 2.0,
+                      k * (x * o->C[2] + y * o->C[5] + z * o->C[8]) + o->t[2] / 2.0};
+}
+
+static G3RPoint g3r_corner(const G3Scene *s, const G3Prim *p, unsigned i)
+{
+    const G3Object *o = &s->object[p->object];
+    const uint32_t *w = &s->word[p->first];
+    G3RPoint v = o->wide ? g3r_camera(o, g3r_low(w[2 * i]), g3r_high(w[2 * i]), g3r_low(w[2 * i + 1]))
+                         : g3r_camera(o, g3r_ten(w[i]), g3r_ten(w[i] >> 10), g3r_ten(w[i] >> 20));
+    if (p->moved) {
+        w += p->count * (o->wide ? 2u : 1u) + (p->kind == G3_TEXPOLY ? p->count : 0u);
+        v.x += g3r_low(w[0]);
+        v.y += g3r_high(w[0]);
+        v.z += g3r_low(w[1]);
+    }
+    return v;
+}
+
 static void g3r_screen(const G3Scene *s, G3RPoint p, double *sx, double *sy)
 {
     const double z = p.z > 0x2fff ? 0x2fff : p.z;
@@ -146,11 +174,13 @@ static void g3r_textri(uint8_t *pic, const double *x, const double *y, const dou
 
 static void g3r_texpoly(const G3Scene *s, const G3Prim *p, uint8_t *pic)
 {
-    const G3Vert *v = &s->vert[p->first], *tc = v + p->count;
+    const uint32_t *tc = &s->word[p->first + p->count * (s->object[p->object].wide ? 2u : 1u)];
     G3RTex in[16], out[40];
     unsigned n = 0;
-    for (unsigned i = 0; i < p->count; ++i)
-        in[i] = (G3RTex){v[i].x, v[i].y, v[i].z, tc[i].x, tc[i].y};
+    for (unsigned i = 0; i < p->count; ++i) {
+        const G3RPoint v = g3r_corner(s, p, i);
+        in[i] = (G3RTex){v.x, v.y, v.z, g3r_low(tc[i]), g3r_high(tc[i])};
+    }
     const double near = 16;
     for (unsigned i = 0; i < p->count; ++i) {
         const G3RTex a = in[i], b = in[(i + 1) % p->count];
@@ -185,12 +215,14 @@ static void g3r_texpoly(const G3Scene *s, const G3Prim *p, uint8_t *pic)
 /* G3_SPRITE: texel (s + (i + 0.5) w / size, ...) at picture pixel (left + i, ...). */
 static void g3r_sprite(const G3Scene *s, const G3Prim *p, uint8_t *pic)
 {
-    const G3Vert a = s->vert[p->first], t = s->vert[p->first + 1];
-    for (int j = 0; j < a.z; ++j)
-        for (int i = 0; i < a.z; ++i) {
-            const int x = a.x + i, y = a.y + j;
+    const uint32_t *w = &s->word[p->first];
+    const int size = (int)w[1], width = (int)w[3];
+    for (int j = 0; j < size; ++j)
+        for (int i = 0; i < size; ++i) {
+            const int x = g3r_low(w[0]) + i, y = g3r_high(w[0]) + j;
             if (x < 0 || y < 0 || x >= G3R_W || y >= G3R_H) continue;
-            const uint8_t texel = g3r_texel(p->color, t.x + (i + 0.5) * t.z / a.z, t.y + (j + 0.5) * t.z / a.z);
+            const uint8_t texel = g3r_texel(p->color, g3r_low(w[2]) + (i + 0.5) * width / size,
+                                            g3r_high(w[2]) + (j + 0.5) * width / size);
             if (texel) pic[y * G3R_W + x] = texel;
         }
 }
@@ -200,9 +232,16 @@ static void g3r_draw(const G3Scene *s, uint8_t *pic)
     memset(pic, 0, G3R_W * G3R_H);
     for (unsigned k = 0; k < s->prims; ++k) {
         const G3Prim *p = &s->prim[k];
-        const G3Vert *v = &s->vert[p->first];
-        if (p->kind == G3_DOT) {
-            for (int h = 0; h < v[0].z; ++h) g3r_plot(pic, v[0].x, v[0].y + h, p->color, p->dither);
+        const uint32_t *w = &s->word[p->first];
+        if (p->kind == G3_POINTS) {
+            for (unsigned i = 0; i < p->count; ++i, w += 2) {
+                const G3RPoint v = g3r_camera(&s->object[p->object], g3r_low(w[0]), g3r_high(w[0]), g3r_low(w[1]));
+                double x, y;
+                if (v.z < 16) continue;
+                g3r_screen(s, v, &x, &y);
+                for (unsigned h = 0; h < (w[1] >> 16 & 255u); ++h)
+                    g3r_plot(pic, (int)floor(x), (int)floor(y) + (int)h, (uint8_t)(w[1] >> 24), false);
+            }
             continue;
         }
         if (p->kind == G3_TEXPOLY) {
@@ -214,12 +253,12 @@ static void g3r_draw(const G3Scene *s, uint8_t *pic)
             continue;
         }
         if (p->kind == G3_RECT) {
-            for (int y = v[0].y; y < v[1].y; ++y)
-                for (int x = v[0].x; x < v[1].x; ++x) g3r_plot(pic, x, y, p->color, p->dither);
+            for (int y = g3r_high(w[0]); y < g3r_high(w[1]); ++y)
+                for (int x = g3r_low(w[0]); x < g3r_low(w[1]); ++x) g3r_plot(pic, x, y, p->color, p->dither);
             continue;
         }
         G3RPoint in[20], out[40];
-        for (unsigned i = 0; i < p->count; ++i) in[i] = (G3RPoint){v[i].x, v[i].y, v[i].z};
+        for (unsigned i = 0; i < p->count; ++i) in[i] = g3r_corner(s, p, i);
         double x[40], y[40];
         if (p->kind == G3_LINE) {
             G3RPoint a = in[0], b = in[1];

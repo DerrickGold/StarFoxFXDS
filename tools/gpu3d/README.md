@@ -3,12 +3,63 @@
 `GPU3D=1` (enabled by default) replaces the Super FX shape renderer,
 launch PC `$01:AC1D`, with native code from power-on. The native renderer
 ([gpu3d.h](../../port/gpu3d.h)) walks the same object list, shape
-commands, matrices, visibility tests and colour tables as the GSU program,
+commands, matrices and colour tables as the GSU program,
 including the `$019E < 0` starfield (`$01:A8A6`). It sends flat-shaded
 polygons, lines, rectangles and dots, textured faces and billboards to the
 DS 3D engine ([gpu3d_run.h](../../port/gpu3d_run.h)). The DS 3D output
 takes the place of SNES BG1 on DS BG0 through the `SNESDS_3D_LAYER` option
 of snesrecomp-nds. Every other launch PC runs as before.
+
+## Who does what
+
+The picture is a port of the original, not a copy of its pixels. The CPU
+decides what is drawn and in which order; the DS geometry engine does the
+arithmetic on points.
+
+| Step | Done by |
+| --- | --- |
+| Object list, shape programs, level of detail, animation frames | CPU |
+| Turning, moving, projecting and clipping points | DS engine: one matrix per shape (`G3Object`), points as the model's own bytes (`VTX_10`; `VTX_16` for shapes with 16-bit points) |
+| Leaving out shapes beyond an edge of the picture | CPU, once per shape from its radius (`g3_outside`). The GSU tests every point, so it drops a few more |
+| Which faces point to the eye | CPU, in model space (`g3_eye`, `g3_visibility`): six subtractions and nine multiplies per face, no transformed points |
+| Painter's order (BSP nodes, depth-sorted lists) | CPU; a depth is worked out only for the points the shape sorts by |
+| Ground dots and stars | CPU picks them, the DS engine places them |
+| Colours, light, fill | CPU per face, DS engine per pixel |
+
+The matrices copy the GSU's rounding: it rounds every turned point down,
+so the translation carries half a unit, and byte points at scales below 3
+use only the high bytes of the matrix.
+
+Measured in the stock 4 MiB interpreter with timed ARM9 caches, the same
+recorded Training input on both cartridges (12-18). "Before" projected
+every point on the CPU; "after" also has the background tilt, which alone
+costs 0.2 to 0.3 FPS.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Training, steering and firing, ticks 1160-8000 | 44.44 FPS | 49.33 FPS |
+| The same, busiest part, ticks 2400-3600 | 41.14 FPS | 49.26 FPS |
+| Training, no input, ticks 1160-2030 | 50.79 FPS | 54.77 FPS |
+| CPU per 3D picture, render and submit | 8.9 ms | 3.8 ms |
+| Launches left to the GSU program, steering and firing | 158 of 2798 | 48 of 3055 |
+| Final free heap | 53,468 bytes | 29,340 bytes |
+
+About 19 KB of the heap went to the renderer (ARM `-O2` code, larger scene
+buffers), the rest to the tilt. Over 4,340 recorded launches the pictures
+differ from the Super FX ones in 1.2 to 2.3% of the pixels, against 1.0 to
+2.0% before. Board RAM after a launch is byte for byte the same in all
+4,080 launches that both versions draw.
+
+Paths not taken:
+
+- Letting the DS engine cull hidden faces (`POLY_CULL_BACK`). Sending a
+  hidden face costs more than the sign test, and the BSP needs the signs.
+- Depth buffering in place of painter's order. The game relies on drawing
+  order for decals and for lines on faces.
+- Display lists kept per shape. The order, the visible faces and the
+  colours change from picture to picture, so little could be kept.
+- Dropping the duration model. The launch has to keep its length, or the
+  game would update faster than the original.
 
 ## Textures
 
@@ -68,11 +119,16 @@ program in place: the right-half clear, the dot trail and starfield state,
 the HUD flag and particle ageing. The pace sets the number:
 
 - `GPU3D_PACE=model` (default): a duration fitted on the host from the
-  scene size over all 1282 native launches of the training route,
-  `39876 + 57 vertices + 511 faces + 1060 lines + 9/4 area + 65 rows +
-  4900 culled objects + 9512 when the starfield ran`. Over the Corneria
-  window it is 0.999 of the measured count, and within about 6% per
-  scene (the opening, with 4 native launches, 0.85).
+  scene size over the 3800 native launches of the Corneria and Training
+  routes, `42270 + 187 vertices + 383 faces + 627 lines + 277/128 area +
+  51 rows + 4975 culled objects + 9796 when the starfield ran`, plus
+  `2900` for each face of a burst shape (fitted to 70 scenes). Over both
+  routes together it is 1.000 of the measured count (Corneria 0.991,
+  Training 1.005), with an rms error of 7.6% per scene. Area and rows
+  need the polygons projected on the CPU, for this alone, so each launch
+  measures every fourth polygon and adds the parts of the three launches
+  before it. Estimates from face normals and depth instead were twice as
+  far off (13.5% to 15%), because they do not see the picture's edges.
 - `GPU3D_PACE=oracle`, `make debug` only: replays the count each flight
   launch retired in the host probe (`build/gpu3d/pace.csv`). It is a
   measurement aid and never ships.
@@ -99,8 +155,14 @@ one at `$2C00` (`G3_FAIL_SCREEN`), and any flip to a picture that no
 `$01:AC1D` launch drew. The layer also turns off on a screen in another
 mode (the map and briefing use mode 3).
 
-Missing: `D76B`, flag `$10` and `$40` objects, hidden faces in face mode
-`$48` (these fall back to the GSU program). Dither is drawn as the average of the two
+Missing: `D76B`, flag `$10` and `$40` objects (these fall back to the GSU
+program; on the recorded routes only before the title screen).
+
+A shape that bursts (face mode `$48`, the distance) draws every face from
+both sides, each moved along its turned normal and in height only upwards
+(`$01:8FBD`). Such a `G3Prim` is `moved`: two more words hold the offset,
+and the DS engine gets the shape's matrix again with the offset added.
+ Dither is drawn as the average of the two
 colours, or half alpha when one is colour 0. Fallbacks per scene on the
 two host routes: [scenes.awk](scenes.awk).
 
@@ -168,6 +230,8 @@ script still reports a failed full reference comparison as described above.
 | `SF_GPU3D_LOG=file.csv sh tools/host/corneria.sh` (or `campaign.sh`) | With a GPU3D build: one line per launch, `launch,tick,mode,native,fail,prims,model`. |
 | `SF_PPU_REPORT=1` on any host replay | Adds a `ppu tick=...` line per tick: phase, BG mode, BG1 map, tile bases, BG1 and BG2 scroll, main and sub screen layers. |
 | `awk -f tools/gpu3d/scenes.awk route.log file.csv` | Native launches and fallbacks (with fail bits) per scene of the training or campaign route. |
+| `SF_GPU3D_RECORD=f.rec SF_GPU3D_EVERY=1 SF_GPU3D_NATIVE=1 ...` | Records launches: board RAM, the Super FX picture and the instruction count. Player ROM data: never commit a recording. |
+| `sh tools/gpu3d/bench.sh sf.sfc f.rec... >scenes.csv` | Renders recorded launches again and compares the pictures, in seconds. One line per launch with the duration model's features. |
 | `python3 tools/gpu3d/gsudis.py ROM BANK:ADDR [count]` | Super FX disassembler for reading the renderer's paths. |
 
 `make debug GPU3D=1 AUDIO_STATS=1` (measurement only) adds snesrecomp-nds's

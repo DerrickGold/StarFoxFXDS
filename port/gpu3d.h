@@ -1,8 +1,13 @@
 /* US rev. 2: a native replacement for the Super FX shape renderer at
  * $01:AC1D, for the GPU3D prototype. It reads the same inputs as the GSU
- * program (board RAM and ROM), walks the object list, transforms and
- * culls exactly like the GSU, then records the visible primitives in
- * painter's order instead of plotting pixels. Nothing here is generic.
+ * program (board RAM and ROM), walks the object list, finds the visible
+ * faces and their colours, then records the primitives in painter's order
+ * instead of plotting pixels. Nothing here is generic.
+ *
+ * The points stay in the model's own coordinates. The scene holds one
+ * matrix per shape, and the DS engine turns, moves, projects and clips the
+ * points. The CPU works out a depth only where the guest sorts by it, and
+ * tests faces against the eye in model space.
  *
  * gpu3d_render() never writes guest memory. It returns false on any path
  * the prototype does not translate; the caller then runs the original
@@ -15,17 +20,18 @@
  *   AC97  object walk (shadow pass, then main pass)
  *   8456  shape setup: depth cue, matrix ($829F, $94FE, $952E), light
  *   86E4  command dispatch through $01:0000; commands $00..$54
- *   8938/89AF/8709/8790/881F/88AF  vertex transforms (exact arithmetic)
- *   8A4B  projection outcodes and object cull (rendering is on the GPU)
- *   919A  face visibility (camera space determinant, same sign)
+ *   8938/89AF/8709/8790/881F/88AF  vertex lists (transformed on the GPU)
+ *   8A4B  object cull, by the shape's radius instead of its vertices
+ *   919A  face visibility (sign of the camera space determinant)
  *   8D14/904F  faces, lines and their colours
  *   8B81..8C30, 8BA4, 8C31  group lists, BSP nodes, depth sort
  *   AF81/AFB8/AFED  HUD boxes and bars       D624  particle ageing
  *   A8A6  starfield (negative $019E): 120 stars, respawn generator
  *   8D14/904F  textured faces: texture $03:8918, (u, v) sets $03:8A3E
  *   CCA8  billboards: a square of texture scaled to its projected size
- * Not translated (fallback): D76B lines, objects with flags $10 or $40,
- * face mode $48 and shaded faces ($42 = $FFFE). Textured faces and
+ *   8ECE/8F3A/8FBD  burst shapes: faces flying off along their normals
+ * Not translated (fallback): D76B lines, objects with flags $10 or $40
+ * and shaded faces ($42 = $FFFE). Textured faces and
  * billboards fall back too when the textures are not on the DS
  * (g3_textures) or their texels cross a row of the texture sheet. */
 #ifndef STARFOXDS_GPU3D_H
@@ -36,41 +42,60 @@
 #include <string.h>
 #include "snesrecomp/gsu.h"
 
-/* One scene must fit the ARM9 heap budget. The largest scene of the
- * Corneria replay has 729 vertices and 258 primitives (567 and 196 in
- * the flight window); a larger one falls back to the GSU program. */
+/* One scene must fit the ARM9 heap budget. A larger one falls back to the
+ * GSU program, which costs far more than the memory (tools/gpu3d/README.md
+ * has the peaks of the recorded scenes). */
 enum {
-    G3_MAX_VERTS = 768,
-    G3_MAX_PRIMS = 272,
+    G3_MAX_WORDS = 1536,
+    G3_MAX_PRIMS = 352,
+    G3_MAX_OBJECTS = 40,
     G3_SHAPE_VERTS = 128,
+    G3_NO_OBJECT = 255,
 };
 
-/* Primitive kinds. Camera vertices are the GSU's translated camera space
- * (x right, y down, z forward, focal length 256). Screen vertices are
- * picture pixels (0..223, 0..191).
+/* Primitive kinds and their words.
+ *   G3_POLY    count corners of `object`, a convex face.
+ *   G3_LINE    two corners of `object`.
+ *   G3_POINTS  count pixels: x | y << 16, then z | height << 16 |
+ *              color << 24. `object` is wide. Height is 1 or 2 pixels.
+ *   G3_TEXPOLY count corners, then s | t << 16 for each: a textured face.
+ *   G3_RECT    picture pixels: left | top << 16, right | bottom << 16.
+ *   G3_SPRITE  left | top << 16, size, s | t << 16, width: a square of
+ *              texels scaled over a square of the picture.
+ * A corner of a narrow object is one word, x | y << 10 | z << 20 with ten
+ * signed bits each (the DS engine's VTX_10). A wide object takes two, like
+ * a point. The picture is 224 x 192 pixels. Camera space has x to the
+ * right, y down and z forward with a focal length of 256.
  *
  * Textures: banks $12 and $13 hold every texel of the GSU's textures, two
  * per byte. Each bank and nibble is one sheet of 256 x 128 texels (row =
  * (address - $8000) >> 8, column = address & $FF): sheet 2 (bank & 1) +
  * (high nibble). Texel 0 is transparent. A textured primitive's color is
- * its sheet.
- *   G3_TEXPOLY (camera): count positions, then count (s, t, 0) sheet
- *              texel coordinates of the same corners.
- *   G3_SPRITE  (screen): (left, top, size) of the square on the picture,
- *              then (s, t, width) of the square of texels it shows. */
-enum { G3_POLY = 0, G3_LINE = 1, G3_RECT = 2, G3_DOT = 3, G3_TEXPOLY = 4, G3_SPRITE = 5 };
+ * its sheet. */
+enum { G3_POLY = 0, G3_LINE = 1, G3_RECT = 2, G3_POINTS = 3, G3_TEXPOLY = 4, G3_SPRITE = 5 };
 enum { G3_SHEET_W = 256, G3_SHEET_H = 128, G3_SHEETS = 4, G3_SHEET_BANK = 0x12 };
-enum { G3_CAMERA = 0, G3_SCREEN = 1 };
 
 typedef struct {
     int16_t x, y, z;
 } G3Vert;
 
+/* Camera = scale * (x, y, z) * C / 32768 + t / 2. The rows of C belong to
+ * the model's x, y and z. The half units in t stand for the GSU's rounding:
+ * it always rounds a turned point down. */
 typedef struct {
-    uint16_t first;
+    int16_t C[9];
+    int16_t scale;
+    int32_t t[3];
+    bool wide;
+} G3Object;
+
+typedef struct {
+    uint16_t first;  /* in G3Scene.word */
     uint8_t count, color;  /* color: COLR byte, two nibbles when dithered */
-    uint8_t kind, space;
-    uint8_t dither, pad;
+    uint8_t kind, object;
+    uint8_t dither;
+    bool moved;  /* two more words at the end: x | y << 16 and z, how far
+                  * the face has flown from its shape (camera space) */
 } G3Prim;
 
 /* Why a launch fell back to the GSU program. */
@@ -83,9 +108,10 @@ enum {
 };
 
 typedef struct {
-    G3Vert vert[G3_MAX_VERTS];
+    uint32_t word[G3_MAX_WORDS];
     G3Prim prim[G3_MAX_PRIMS];
-    unsigned verts, prims;
+    G3Object object[G3_MAX_OBJECTS];
+    unsigned words, prims, instances;
     int16_t cx, cy;
     uint32_t fail;
     /* Scene size, for the duration model and the report. */
@@ -93,7 +119,9 @@ typedef struct {
     unsigned culled, billboards, textured;
     /* Billboards and textured faces in the picture (the rest are culled). */
     unsigned sprites, texfaces;
-    /* Screen pixels and rows covered by polygons (overlaps counted). */
+    /* Faces flying off a burst shape (counted in faces too). */
+    unsigned flown;
+    /* Picture pixels and rows covered by polygons (overlaps counted). */
     unsigned area, rows;
     uint16_t texture;
     /* Side effects for gpu3d_commit. */
@@ -111,13 +139,17 @@ typedef struct {
     int16_t tx, ty, tz;
     unsigned scale;
     int16_t C[9];
-    int8_t Ch[9];
     int8_t f4, f6, f8;
     bool pass1;
-    /* Shape state. */
-    int16_t vx[G3_SHAPE_VERTS], vy[G3_SHAPE_VERTS], vz[G3_SHAPE_VERTS];
-    G3Vert cam[G3_SHAPE_VERTS];  /* translated (camera space) */
+    /* Shape state. point: the vertex list in model units. C8: the matrix
+     * for byte points, cut to high bytes like the GSU's for scales < 3. */
+    int16_t m, C8[9];
+    G3Vert point[G3_SHAPE_VERTS];
     unsigned nv;
+    bool wide, eyed;
+    uint8_t object;
+    int32_t eye[4];
+    uint32_t stream, stream_mask;
     uint8_t vis[256];
     uint16_t list[34];
     unsigned p56;
@@ -139,29 +171,31 @@ enum {
     G3_RET_BSP_BACK = 4, G3_RET_BSP_FRONT = 5, G3_RET_SORT = 6, G3_DATA = 0
 };
 
-/* ROM bytes through a direct-mapped cache of short lines: one block
- * copy per line instead of a reader call per byte. ROM never changes,
- * so lines stay valid across launches. A tag of 0 is empty. */
-#ifndef G3_ROM_LINES
-#define G3_ROM_LINES 32
-#endif
-#ifndef G3_ROM_SHIFT
-#define G3_ROM_SHIFT 5
-#endif
+/* ROM through two direct-mapped caches of short lines, so that reading a
+ * record takes no call per byte. ROM never changes, so lines stay valid
+ * across launches. A tag of 0 is empty. Each line also holds the bytes
+ * that follow it: a record may start anywhere in a line. A pointer into
+ * the shape stream stays valid while only tables are read. */
+enum {
+    G3_TABLE_LINES = 32, G3_TABLE_SHIFT = 5, G3_TABLE_TAIL = 4,
+    G3_STREAM_LINES = 16, G3_STREAM_SHIFT = 6, G3_STREAM_TAIL = 24,
+};
 static struct {
-    uint32_t tag[G3_ROM_LINES];
-    uint8_t line[G3_ROM_LINES][1u << G3_ROM_SHIFT];
+    uint32_t table_tag[G3_TABLE_LINES], stream_tag[G3_STREAM_LINES];
+    uint8_t table[G3_TABLE_LINES][(1u << G3_TABLE_SHIFT) + G3_TABLE_TAIL];
+    uint8_t stream[G3_STREAM_LINES][(1u << G3_STREAM_SHIFT) + G3_STREAM_TAIL];
 } g3_rom;
 
-static __attribute__((noinline)) void g3_rom_fill(const SrGsu *g, unsigned set, uint32_t p)
+static __attribute__((noinline)) void g3_rom_fill(const SrGsu *g, uint8_t *line, uint32_t base, uint32_t size)
 {
-    const uint32_t size = 1u << G3_ROM_SHIFT, base = p & ~(size - 1u);
+    const uint32_t end = g->program->rom_size;
+    const uint32_t some = end - base < size ? end - base : size;
 #if defined(G3_ROM_COPY)
-    G3_ROM_COPY(base, g3_rom.line[set], size);
+    G3_ROM_COPY(base, line, some);
 #else
-    for (unsigned i = 0; i < size; ++i) g3_rom.line[set][i] = g->read(g->context, base + i);
+    for (uint32_t i = 0; i < some; ++i) line[i] = g->read(g->context, base + i);
 #endif
-    g3_rom.tag[set] = (p >> G3_ROM_SHIFT) + 1u;
+    for (uint32_t i = some; i < size; ++i) line[i] = 0;
 }
 
 /* size bytes of ROM from physical offset p (at boot: texture sheets). */
@@ -197,19 +231,55 @@ static bool g3_sheet_row(const SrGsu *g, unsigned bank, unsigned row, uint32_t l
     return true;
 }
 
-static inline uint8_t g3_rb(const G3Ctx *c, unsigned bank, uint16_t a)
+static inline const uint8_t *g3_table(const G3Ctx *c, unsigned bank, uint16_t a)
 {
     bank &= 0x7f;
     const uint32_t p = (bank < 0x40 ? bank * 32768u + (a & 32767u) : bank * 65536u + a) &
                        (c->g->program->rom_size - 1u);
-    const unsigned set = (p >> G3_ROM_SHIFT) & (G3_ROM_LINES - 1u);
-    if (g3_rom.tag[set] != (p >> G3_ROM_SHIFT) + 1u) g3_rom_fill(c->g, set, p);
-    return g3_rom.line[set][p & ((1u << G3_ROM_SHIFT) - 1u)];
+    const uint32_t tag = (p >> G3_TABLE_SHIFT) + 1u;
+    const unsigned set = (p >> G3_TABLE_SHIFT) & (G3_TABLE_LINES - 1u);
+    if (g3_rom.table_tag[set] != tag) {
+        g3_rom_fill(c->g, g3_rom.table[set], p & ~((1u << G3_TABLE_SHIFT) - 1u), sizeof g3_rom.table[0]);
+        g3_rom.table_tag[set] = tag;
+    }
+    return &g3_rom.table[set][p & ((1u << G3_TABLE_SHIFT) - 1u)];
+}
+
+static inline uint8_t g3_rb(const G3Ctx *c, unsigned bank, uint16_t a)
+{
+    return *g3_table(c, bank, a);
 }
 
 static inline uint16_t g3_rw(const G3Ctx *c, unsigned bank, uint16_t a)
 {
-    return (uint16_t)(g3_rb(c, bank, a) | g3_rb(c, bank, (uint16_t)(a + 1)) << 8);
+    const uint8_t *p = g3_table(c, bank, a);
+    return (uint16_t)(p[0] | p[1] << 8);
+}
+
+/* The shape's program and data: at least G3_STREAM_TAIL bytes from a. */
+static inline const uint8_t *g3_at(const G3Ctx *c, uint16_t a)
+{
+    const uint32_t p = c->stream + (a & c->stream_mask);
+    const uint32_t tag = (p >> G3_STREAM_SHIFT) + 1u;
+    const unsigned set = (p >> G3_STREAM_SHIFT) & (G3_STREAM_LINES - 1u);
+    if (g3_rom.stream_tag[set] != tag) {
+        g3_rom_fill(c->g, g3_rom.stream[set], p & ~((1u << G3_STREAM_SHIFT) - 1u), sizeof g3_rom.stream[0]);
+        g3_rom.stream_tag[set] = tag;
+    }
+    return &g3_rom.stream[set][p & ((1u << G3_STREAM_SHIFT) - 1u)];
+}
+
+static inline uint16_t g3_at16(const G3Ctx *c, uint16_t a)
+{
+    const uint8_t *p = g3_at(c, a);
+    return (uint16_t)(p[0] | p[1] << 8);
+}
+
+static inline void g3_stream_bank(G3Ctx *c, unsigned bank)
+{
+    bank &= 0x7f;
+    c->stream = (bank < 0x40 ? bank * 32768u : bank * 65536u) & (c->g->program->rom_size - 1u);
+    c->stream_mask = bank < 0x40 ? 32767u : 65535u;
 }
 
 /* LDW and LMS: an odd address swaps the lanes like the GSU. */
@@ -260,22 +330,21 @@ static inline bool g3_pop(G3Ctx *c, uint8_t want, uint16_t *value, uint8_t *toke
     return true;
 }
 
-static G3Prim *g3_prim(G3Ctx *c, unsigned kind, unsigned space, unsigned count, uint8_t color)
+static inline uint32_t g3_pair(int x, int y)
+{
+    return (uint16_t)x | (uint32_t)(uint16_t)y << 16;
+}
+
+static inline G3Prim *g3_prim(G3Ctx *c, unsigned kind, unsigned words, unsigned count, uint8_t color)
 {
     G3Scene *s = c->s;
-    if (s->prims >= G3_MAX_PRIMS || s->verts + count > G3_MAX_VERTS) {
+    if (s->prims >= G3_MAX_PRIMS || s->words + words > G3_MAX_WORDS) {
         s->fail |= G3_FAIL_FULL;
         return NULL;
     }
     G3Prim *p = &s->prim[s->prims++];
-    p->first = (uint16_t)s->verts;
-    p->count = (uint8_t)count;
-    p->color = color;
-    p->kind = (uint8_t)kind;
-    p->space = (uint8_t)space;
-    p->dither = 0;
-    p->pad = 0;
-    s->verts += count;
+    *p = (G3Prim){(uint16_t)s->words, (uint8_t)count, color, (uint8_t)kind, G3_NO_OBJECT, 0, false};
+    s->words += words;
     return p;
 }
 
@@ -283,21 +352,50 @@ static G3Prim *g3_prim(G3Ctx *c, unsigned kind, unsigned space, unsigned count, 
 static void g3_rect(G3Ctx *c, int x, int y, int w, int h, uint8_t color)
 {
     if (w <= 0 || h <= 0 || !(color & 15)) return;
-    G3Prim *p = g3_prim(c, G3_RECT, G3_SCREEN, 2, color);
+    G3Prim *p = g3_prim(c, G3_RECT, 2, 2, color);
     if (!p) return;
-    G3Vert *v = &c->s->vert[p->first];
-    v[0] = (G3Vert){(int16_t)x, (int16_t)y, 0};
-    v[1] = (G3Vert){(int16_t)(x + w), (int16_t)(y + h), 0};
+    c->s->word[p->first] = g3_pair(x, y);
+    c->s->word[p->first + 1] = g3_pair(x + w, y + h);
     ++c->s->rects;
 }
 
-/* One or two picture pixels at (x, y), (x, y + 1): one vertex, z = h. */
-static void g3_dot(G3Ctx *c, int x, int y, int h, uint8_t color)
+/* A wide object for points whose positions are already in camera axes
+ * (C NULL) or turned by C. Returns its index. */
+static unsigned g3_points_object(G3Ctx *c, const int16_t *C)
 {
+    static const int16_t identity[9] = {32767, 0, 0, 0, 32767, 0, 0, 0, 32767};
+    G3Scene *s = c->s;
+    if (s->instances >= G3_MAX_OBJECTS) {
+        s->fail |= G3_FAIL_FULL;
+        return 0;
+    }
+    G3Object *o = &s->object[s->instances];
+    memcpy(o->C, C ? C : identity, sizeof o->C);
+    o->t[0] = o->t[1] = o->t[2] = 0;
+    o->scale = 1;
+    o->wide = true;
+    return s->instances++;
+}
+
+/* One or two picture pixels, the second below the first, at a point. All
+ * points of a run share one primitive. */
+static inline void g3_point(G3Ctx *c, G3Prim **run, unsigned object, int x, int y, int z, int h, uint8_t color)
+{
+    G3Scene *s = c->s;
     if (!(color & 15)) return;
-    G3Prim *p = g3_prim(c, G3_DOT, G3_SCREEN, 1, color);
-    if (!p) return;
-    c->s->vert[p->first] = (G3Vert){(int16_t)x, (int16_t)y, (int16_t)h};
+    if (!*run || (*run)->count == 255) {
+        *run = g3_prim(c, G3_POINTS, 0, 0, 0);
+        if (!*run) return;
+        (*run)->object = (uint8_t)object;
+    }
+    if (s->words + 2 > G3_MAX_WORDS) {
+        s->fail |= G3_FAIL_FULL;
+        return;
+    }
+    s->word[s->words++] = g3_pair(x, y);
+    s->word[s->words++] = (uint16_t)z | (uint32_t)h << 16 | (uint32_t)color << 24;
+    ++(*run)->count;
+    ++s->dots;
 }
 
 /* $B06C: outline of w x h at (x, y). */
@@ -370,180 +468,144 @@ static void g3_matrix(G3Ctx *c, uint16_t a20, uint16_t a22, uint16_t a24)
     c->f4 = (int8_t)((uint16_t)(g3_fm(L, c->C[0]) + g3_fm(L, c->C[1]) + g3_fm(L, c->C[2])) >> 8);
     c->f6 = (int8_t)((uint16_t)(g3_fm(L, c->C[3]) + g3_fm(L, c->C[4]) + g3_fm(L, c->C[5])) >> 8);
     c->f8 = (int8_t)((uint16_t)(g3_fm(L, c->C[6]) + g3_fm(L, c->C[7]) + g3_fm(L, c->C[8])) >> 8);
-    for (unsigned i = 0; i < 9; ++i) c->Ch[i] = (int8_t)((uint16_t)c->C[i] >> 8);
 }
 
 /* ---- Vertices -------------------------------------------------------- */
 
-static inline int16_t g3_fast(int8_t a, int8_t b, int8_t cc, int x, int y, int z, int m)
+/* Points larger than VTX_10 takes: give every point of the shape 16 bits.
+ * Later primitives need a wide matrix. */
+static void g3_widen(G3Ctx *c)
 {
-    uint16_t s = (uint16_t)(a * x + b * y + cc * z);
-    s = (uint16_t)(s * 2u);
-    return (int16_t)(g3_s8(s >> 8) * m);
-}
-
-static inline int16_t g3_slow(int16_t a, int16_t b, int16_t cc, int x, int y, int z)
-{
-    const uint32_t s = (uint32_t)((int32_t)a * x + (int32_t)b * y + (int32_t)cc * z);
-    return (int16_t)(uint16_t)(s >> 15);
-}
-
-static bool g3_vertex(G3Ctx *c, int16_t x, int16_t y, int16_t z)
-{
-    if (c->nv >= G3_SHAPE_VERTS) {
-        c->s->fail |= G3_FAIL_FULL;
-        return false;
+    for (unsigned i = 0; i < c->nv; ++i) {
+        G3Vert *v = &c->point[i];
+        v->x = (int16_t)(v->x * c->m);
+        v->y = (int16_t)(v->y * c->m);
+        v->z = (int16_t)(v->z * c->m);
     }
-    c->vx[c->nv] = x;
-    c->vy[c->nv] = y;
-    c->vz[c->nv] = z;
-    ++c->nv;
-    return true;
+    c->wide = true;
+    c->eyed = false;
+    c->object = G3_NO_OBJECT;
 }
 
-/* $8938 (scale < 3, high bytes of the matrix) and $881F (scale >= 3). */
+static inline G3Vert *g3_take(G3Ctx *c, unsigned n)
+{
+    if (c->nv + n > G3_SHAPE_VERTS) {
+        c->s->fail |= G3_FAIL_FULL;
+        return NULL;
+    }
+    G3Vert *v = &c->point[c->nv];
+    c->nv += n;
+    return v;
+}
+
+/* $8938, $881F: n points of three signed bytes, in units of 1 << scale.
+ * $89AF, $88AF: the same, each followed by its mirror image in x. */
 static uint16_t g3_v8(G3Ctx *c, uint16_t r14, bool mirrored)
 {
-    const unsigned bank = c->w1c;
-    unsigned n = g3_rb(c, bank, r14++);
-    const int m = g3_s8(c->scale < 8 ? 1u << c->scale : 0u);
-    for (unsigned i = 0; i < n; ++i) {
-        const int x = g3_s8(g3_rb(c, bank, r14)), y = g3_s8(g3_rb(c, bank, (uint16_t)(r14 + 1)));
-        const int z = g3_s8(g3_rb(c, bank, (uint16_t)(r14 + 2)));
-        r14 = (uint16_t)(r14 + 3);
-        if (c->scale < 3) {
-            const int8_t *h = c->Ch;
-            if (!mirrored) {
-                g3_vertex(c, g3_fast(h[0], h[3], h[6], x, y, z, m),
-                          g3_fast(h[1], h[4], h[7], x, y, z, m),
-                          g3_fast(h[2], h[5], h[8], x, y, z, m));
-            } else {
-                /* $89AF: B + A, then B - A, with 16 bit sums. */
-                int16_t a[3], b[3];
-                for (unsigned k = 0; k < 3; ++k) {
-                    a[k] = (int16_t)(h[k] * x);
-                    b[k] = (int16_t)(h[3 + k] * y + h[6 + k] * z);
-                }
-                int16_t p[3], q[3];
-                for (unsigned k = 0; k < 3; ++k) {
-                    uint16_t s = (uint16_t)((uint16_t)(b[k] + a[k]) * 2u);
-                    p[k] = (int16_t)(g3_s8(s >> 8) * m);
-                    s = (uint16_t)((uint16_t)(b[k] - a[k]) * 2u);
-                    q[k] = (int16_t)(g3_s8(s >> 8) * m);
-                }
-                g3_vertex(c, p[0], p[1], p[2]);
-                g3_vertex(c, q[0], q[1], q[2]);
-            }
-        } else {
-            const int xs = (int16_t)(x * m), ys = (int16_t)(y * m), zs = (int16_t)(z * m);
-            const int16_t *C = c->C;
-            if (!mirrored) {
-                g3_vertex(c, g3_slow(C[0], C[3], C[6], xs, ys, zs),
-                          g3_slow(C[1], C[4], C[7], xs, ys, zs),
-                          g3_slow(C[2], C[5], C[8], xs, ys, zs));
-            } else {
-                /* $88AF: the same 32 bit sums, B + A and B - A. */
-                int16_t p[3], q[3];
-                for (unsigned k = 0; k < 3; ++k) {
-                    const int32_t a = (int32_t)C[k] * xs;
-                    const int32_t b = (int32_t)C[3 + k] * ys + (int32_t)C[6 + k] * zs;
-                    p[k] = (int16_t)(uint16_t)((uint32_t)(b + a) >> 15);
-                    q[k] = (int16_t)(uint16_t)((uint32_t)(b - a) >> 15);
-                }
-                g3_vertex(c, p[0], p[1], p[2]);
-                g3_vertex(c, q[0], q[1], q[2]);
-            }
+    unsigned n = *g3_at(c, r14++);
+    const int m = c->wide ? c->m : 1;
+    G3Vert *v = g3_take(c, mirrored ? 2 * n : n);
+    if (!v) return r14;
+    while (n) {
+        const unsigned some = n < G3_STREAM_TAIL / 3 ? n : G3_STREAM_TAIL / 3;
+        const int8_t *q = (const int8_t *)g3_at(c, r14);
+        for (unsigned i = 0; i < some; ++i, q += 3) {
+            const int x = q[0] * m, y = q[1] * m, z = q[2] * m;
+            *v++ = (G3Vert){(int16_t)x, (int16_t)y, (int16_t)z};
+            if (mirrored) *v++ = (G3Vert){(int16_t)-x, (int16_t)y, (int16_t)z};
         }
+        r14 = (uint16_t)(r14 + 3 * some);
+        n -= some;
     }
     return r14;
 }
 
-/* $8709 and $8790: 16 bit vertices, unscaled. */
+/* $8709 and $8790: 16 bit points, unscaled. */
 static uint16_t g3_v16(G3Ctx *c, uint16_t r14, bool mirrored)
 {
-    const unsigned bank = c->w1c;
-    unsigned n = g3_rb(c, bank, r14++);
-    const int16_t *C = c->C;
-    for (unsigned i = 0; i < n; ++i) {
-        const int16_t x = (int16_t)g3_rw(c, bank, r14), y = (int16_t)g3_rw(c, bank, (uint16_t)(r14 + 2));
-        const int16_t z = (int16_t)g3_rw(c, bank, (uint16_t)(r14 + 4));
-        r14 = (uint16_t)(r14 + 6);
-        if (!mirrored) {
-            g3_vertex(c, (int16_t)(g3_fm(x, C[0]) + g3_fm(y, C[3]) + g3_fm(z, C[6])),
-                      (int16_t)(g3_fm(x, C[1]) + g3_fm(y, C[4]) + g3_fm(z, C[7])),
-                      (int16_t)(g3_fm(x, C[2]) + g3_fm(y, C[5]) + g3_fm(z, C[8])));
-        } else {
-            int16_t p[3], q[3];
-            for (unsigned k = 0; k < 3; ++k) {
-                const int16_t a = g3_fm(x, C[k]);
-                const int16_t b = (int16_t)(g3_fm(y, C[3 + k]) + g3_fm(z, C[6 + k]));
-                p[k] = (int16_t)(b + a);
-                q[k] = (int16_t)(b - a);
-            }
-            g3_vertex(c, p[0], p[1], p[2]);
-            g3_vertex(c, q[0], q[1], q[2]);
+    unsigned n = *g3_at(c, r14++);
+    if (!c->wide) g3_widen(c);
+    G3Vert *v = g3_take(c, mirrored ? 2 * n : n);
+    if (!v) return r14;
+    while (n) {
+        const unsigned some = n < G3_STREAM_TAIL / 6 ? n : G3_STREAM_TAIL / 6;
+        const uint8_t *q = g3_at(c, r14);
+        for (unsigned i = 0; i < some; ++i, q += 6) {
+            const int16_t x = (int16_t)(q[0] | q[1] << 8), y = (int16_t)(q[2] | q[3] << 8);
+            const int16_t z = (int16_t)(q[4] | q[5] << 8);
+            *v++ = (G3Vert){x, y, z};
+            if (mirrored) *v++ = (G3Vert){(int16_t)-x, y, z};
         }
+        r14 = (uint16_t)(r14 + 6 * some);
+        n -= some;
     }
     return r14;
 }
 
-/* $8A4B: the GSU's clip code for one translated vertex. */
-static unsigned g3_outcode(const G3Ctx *c, int16_t sx16, int16_t sy16, int16_t sz16,
-                           uint16_t limit_x, uint16_t limit_y)
+static inline const int16_t *g3_turn(const G3Ctx *c)
 {
-    uint16_t x = (uint16_t)sx16, y = (uint16_t)sy16, z = (uint16_t)sz16;
-    unsigned code = 0;
-    if ((uint16_t)(0x3000 - z) & 0x8000) z = 0x2fff;
-    if (!((uint16_t)(0x100 - z) & 0x8000)) {
-        if (z & 0x8000) {
-            code = 4;
-            x = (uint16_t)-x;
-            y = (uint16_t)-y;
-            z = (uint16_t)-z;
-        }
-        z = (uint16_t)(z << 4);
-        if (!(x & 0x8000)) {
-            if ((uint16_t)(0x400 - x) & 0x8000) x = 0x400;
-        } else if (!((uint16_t)(0xfc00 - x) & 0x8000)) {
-            x = 0xfc00;
-        }
-        if (!(y & 0x8000)) {
-            if ((uint16_t)(0x400 - y) & 0x8000) y = 0x400;
-        } else if (!((uint16_t)(0xfc00 - y) & 0x8000)) {
-            y = 0xfc00;
-        }
-        x = (uint16_t)(x << 4);
-        y = (uint16_t)(y << 4);
-    }
-    z &= 0xfffe;
-    const int16_t r = (int16_t)g3_rw(c, 0x14, (uint16_t)(0x896c + z));
-    x = (uint16_t)(g3_fm((int16_t)x, r) + c->s->cx);
-    y = (uint16_t)(g3_fm((int16_t)y, r) + c->s->cy);
-    if (x & 0x8000) code += 1;
-    else if (!((uint16_t)(x - limit_x) & 0x8000)) code += 2;
-    code *= 4;
-    if (y & 0x8000) code += 1;
-    else if (!((uint16_t)(y - limit_y) & 0x8000)) code += 2;
-    return code;
+    return c->wide ? c->C : c->C8;
 }
 
-/* Translate, then cull the object when every vertex shares a code bit. */
-static bool g3_project(G3Ctx *c)
+/* Depth of a point from the shape's origin. */
+static int32_t g3_depth(const G3Ctx *c, unsigned k)
+{
+    const G3Vert v = c->point[k];
+    const int16_t *C = g3_turn(c);
+    const int32_t z = (int32_t)(((int64_t)C[2] * v.x + (int64_t)C[5] * v.y + (int64_t)C[8] * v.z) >> 15);
+    return c->wide ? z : z * c->m;
+}
+
+/* $8A4B leaves out a shape when all its points lie beyond the same edge of
+ * the picture. Here the sphere around the origin has to. */
+static bool g3_outside(const G3Ctx *c, int32_t r)
+{
+    const int32_t z = c->tz > 0x2fff ? 0x2fff : c->tz;
+    if (z + r < 16) return true;
+    const int32_t cx = c->s->cx, cy = c->s->cy;
+    const int32_t wx = (int16_t)g3_w(c, 0x3a) - cx, wy = (int16_t)g3_w(c, 0x3e) - cy;
+    const int32_t x = 256 * c->tx, y = 256 * c->ty;
+    /* max + min / 2 is at least the length of an edge's normal. */
+    return cx * z + x + r * (256 + cx / 2) < 0 || wx * z - x + r * (256 + wx / 2) < 0 ||
+           cy * z + y + r * (256 + cy / 2) < 0 || wy * z - y + r * (256 + wy / 2) < 0;
+}
+
+/* The scene's record of the current shape. */
+static unsigned g3_object(G3Ctx *c)
 {
     G3Scene *s = c->s;
-    const uint16_t lx = g3_w(c, 0x3a), ly = g3_w(c, 0x3e);
-    unsigned all = 0x1f;
-    for (unsigned i = 0; i < c->nv; ++i) {
-        const int16_t x = (int16_t)(c->vx[i] + c->tx), y = (int16_t)(c->vy[i] + c->ty);
-        const int16_t z = (int16_t)(c->vz[i] + c->tz);
-        all &= g3_outcode(c, x, y, z, lx, ly);
-        c->cam[i] = (G3Vert){x, y, z};
+    if (c->object != G3_NO_OBJECT) return c->object;
+    if (s->instances >= G3_MAX_OBJECTS) {
+        s->fail |= G3_FAIL_FULL;
+        return 0;
     }
-    if (all) {
-        ++s->culled;
-        return false;
+    G3Object *o = &s->object[s->instances];
+    memcpy(o->C, g3_turn(c), sizeof o->C);
+    const int32_t round = c->wide ? 3 : c->scale < 3 ? c->m : 1;
+    o->t[0] = 2 * c->tx - round;
+    o->t[1] = 2 * c->ty - round;
+    o->t[2] = 2 * (c->tz > 0x2fff ? 0x2fff : c->tz) - round;
+    o->scale = c->wide ? 1 : c->m;
+    o->wide = c->wide;
+    return c->object = (uint8_t)s->instances++;
+}
+
+/* Corner words of `object` for points k[0..n-1]. */
+static inline bool g3_corners(G3Ctx *c, uint32_t *w, const uint8_t *k, unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        if (k[i] >= c->nv) {
+            c->s->fail |= G3_FAIL_COMMAND;
+            return false;
+        }
+        const G3Vert *v = &c->point[k[i]];
+        if (c->wide) {
+            *w++ = g3_pair(v->x, v->y);
+            *w++ = (uint16_t)v->z;
+        } else {
+            *w++ = ((uint32_t)v->x & 1023u) | ((uint32_t)v->y & 1023u) << 10 | ((uint32_t)v->z & 1023u) << 20;
+        }
     }
-    s->vertices += c->nv;
     return true;
 }
 
@@ -565,10 +627,9 @@ typedef struct {
 #define G3_TEX_NOTE(c, what, col, a, b) ((void)0)
 #endif
 
-/* $9076 for colour index `index`. base is the face record (its normal
- * lights the face). Returns false for paths the prototype does not
+/* $9076 for colour index `index`. The normal lights the face. Returns false for paths the prototype does not
  * translate. */
-static bool g3_colour_index(G3Ctx *c, unsigned index, uint16_t base, G3Colour *out)
+static bool g3_colour_index(G3Ctx *c, unsigned index, const int8_t *normal, G3Colour *out)
 {
     const uint16_t w54 = c->w54;
     *out = (G3Colour){0};
@@ -618,10 +679,7 @@ static bool g3_colour_index(G3Ctx *c, unsigned index, uint16_t base, G3Colour *o
         out->flat = (uint8_t)high;
     } else {
         const uint16_t p = g3_rw(c, 3, (uint16_t)(c->w4c + 2u * high));
-        const int nx = g3_s8(g3_rb(c, c->w1c, (uint16_t)(base + 1)));
-        const int ny = g3_s8(g3_rb(c, c->w1c, (uint16_t)(base + 2)));
-        const int nz = g3_s8(g3_rb(c, c->w1c, (uint16_t)(base + 3)));
-        uint16_t light = (uint16_t)(nx * c->f4 + ny * c->f6 + nz * c->f8);
+        uint16_t light = (uint16_t)(normal[0] * c->f4 + normal[1] * c->f6 + normal[2] * c->f8);
         light = (uint16_t)((int16_t)light >> 2);
         int shade = g3_s8(light >> 8);
         if (shade < 6) shade = 6;
@@ -631,15 +689,15 @@ static bool g3_colour_index(G3Ctx *c, unsigned index, uint16_t base, G3Colour *o
     return true;
 }
 
-/* $904F: the colour of the face record at base. */
-static bool g3_colour(G3Ctx *c, uint16_t base, G3Colour *out)
+/* $904F: the colour of a face, from its index and normal. */
+static bool g3_colour(G3Ctx *c, const uint8_t *q, G3Colour *out)
 {
     if ((c->w54 & 0x3000) == 0x2000) {
         out->kind = G3_FLAT;
         out->flat = 9;
         return true;
     }
-    return g3_colour_index(c, g3_rb(c, c->w1c, base), base, out);
+    return g3_colour_index(c, q[0], (const int8_t *)q + 1, out);
 }
 
 /* Clip code bit $10 of $8A4B: the vertex is behind the eye. */
@@ -650,28 +708,48 @@ static inline bool g3_behind(int16_t z16)
     return !((uint16_t)(0x100 - z) & 0x8000) && (z & 0x8000);
 }
 
+/* $8FBD: how far a face of a burst shape has flown: along its turned
+ * normal, in height always upwards. $48 is the distance. */
+static G3Vert g3_flown(const G3Ctx *c, const int8_t *normal)
+{
+    int32_t v[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        v[i] = (-normal[0] * c->C[i] >> 15) + (normal[1] * c->C[3 + i] >> 15) + (-normal[2] * c->C[6 + i] >> 15);
+        if (i == 1 && v[i] > 0) v[i] = -v[i];
+        v[i] = g3_s8((unsigned)v[i]) * g3_s8(c->w48) >> 2;
+    }
+    return (G3Vert){(int16_t)v[0], (int16_t)v[1], (int16_t)v[2]};
+}
+
+static inline void g3_move(G3Scene *s, G3Prim *p, unsigned at, const G3Vert *off)
+{
+    if (!off) return;
+    p->moved = true;
+    ++s->flown;
+    s->word[p->first + at] = g3_pair(off->x, off->y);
+    s->word[p->first + at + 1] = (uint16_t)off->z;
+}
+
 /* $8D14 with $42 = $FFFF: one (u, v) pair per corner from $82. The GSU
  * leaves out a textured face with a corner behind the eye ($8E56). */
-static bool g3_texface(G3Ctx *c, uint16_t rec, unsigned count, const G3Colour *col)
+static bool g3_texface(G3Ctx *c, const uint8_t *k, unsigned count, const G3Colour *col, const G3Vert *off)
 {
     G3Scene *s = c->s;
-    const unsigned bank = c->w1c;
     ++s->textured;
     if (col->kind != G3_TEXTURE || count < 3 || count > 16) {
         G3_TEX_NOTE(c, "face-unsupported", col, (int)count, 0);
         s->fail |= G3_FAIL_TEXTURE;
         return false;
     }
-    uint8_t k[16], u[16], v[16];
+    uint8_t u[16], v[16];
     unsigned umax = 0, vmax = 0;
     bool behind = false;
     for (unsigned i = 0; i < count; ++i) {
-        k[i] = g3_rb(c, bank, (uint16_t)(rec + 6 + i));
         if (k[i] >= c->nv) {
             s->fail |= G3_FAIL_COMMAND;
             return false;
         }
-        behind |= g3_behind(c->cam[k[i]].z);
+        behind |= g3_behind((int16_t)(g3_depth(c, k[i]) + c->tz + (off ? off->z : 0)));
         u[i] = g3_rb(c, 3, (uint16_t)(col->uv + 2u * i));
         v[i] = g3_rb(c, 3, (uint16_t)(col->uv + 2u * i + 1u));
         if (u[i] > umax) umax = u[i];
@@ -689,14 +767,14 @@ static bool g3_texface(G3Ctx *c, uint16_t rec, unsigned count, const G3Colour *c
         s->fail |= G3_FAIL_TEXTURE;
         return false;
     }
-    G3Prim *p = g3_prim(c, G3_TEXPOLY, G3_CAMERA, 2 * count, col->sheet);
-    if (!p) return false;
-    p->count = (uint8_t)count;
-    for (unsigned i = 0; i < count; ++i) {
-        s->vert[p->first + i] = c->cam[k[i]];
-        s->vert[p->first + count + i] =
-            (G3Vert){(int16_t)(col->s0 + u[i]), (int16_t)(col->t0 + v[i]), 0};
-    }
+    const unsigned corners = c->wide ? 2 * count : count, object = g3_object(c);
+    G3Prim *p = g3_prim(c, G3_TEXPOLY, corners + count + (off ? 2u : 0u), count, col->sheet);
+    if (!p || s->fail) return false;
+    g3_move(s, p, corners + count, off);
+    p->object = (uint8_t)object;
+    uint32_t *w = &s->word[p->first];
+    if (!g3_corners(c, w, k, count)) return false;
+    for (unsigned i = 0; i < count; ++i) w[corners + i] = g3_pair(col->s0 + u[i], col->t0 + v[i]);
     ++s->texfaces;
     G3_TEX_NOTE(c, "face", col, (int)umax, (int)vmax);
     return true;
@@ -705,63 +783,72 @@ static bool g3_texface(G3Ctx *c, uint16_t rec, unsigned count, const G3Colour *c
 /* $8D14: returns the stream position for the next dispatch, or 0 to return. */
 static uint16_t g3_faces(G3Ctx *c, uint16_t r14, bool *ret)
 {
-    const unsigned bank = c->w1c;
     G3Scene *s = c->s;
     *ret = false;
     for (;;) {
-        const uint16_t rec = r14;
-        const uint8_t h = g3_rb(c, bank, rec);
-        if (h & 0x80) {
-            if (h == 0xff) {
-                *ret = true;
-                return (uint16_t)(rec + 1);
-            }
-            return (uint16_t)(rec + 1);  /* the next byte is a command */
+        /* Count, visibility index, colour index, normal, corners. */
+        const uint8_t *q = g3_at(c, r14);
+        if (q[0] & 0x80) {
+            *ret = q[0] == 0xff;
+            return (uint16_t)(r14 + 1);  /* otherwise the next byte is a command */
         }
-        const unsigned count = h & 0x3f;
-        if (count != 2) {
-            const uint8_t idx = g3_rb(c, bank, (uint16_t)(rec + 1));
-            if (!(c->vis[idx] & 0x80)) {
-                if (c->w48) {
-                    s->fail |= G3_FAIL_MODE48;
-                    return 0;
-                }
-                ++s->hidden;
-                r14 = (uint16_t)(rec + 6 + count);
-                continue;
-            }
-        }
-        G3Colour col;
-        if (!g3_colour(c, (uint16_t)(rec + 2), &col)) return 0;
+        const unsigned count = q[0] & 0x3f;
+        r14 = (uint16_t)(r14 + 6 + count);
+        G3Vert flown;
+        const G3Vert *off = NULL;
         if (c->w48) {
-            s->fail |= G3_FAIL_MODE48;
-            return 0;
-        }
-        r14 = (uint16_t)(rec + 6 + count);
-        if (col.kind != G3_FLAT) {
-            if (!g3_texface(c, rec, count, &col)) return 0;
+            /* A burst shape shows its faces from both sides. */
+            flown = g3_flown(c, (const int8_t *)q + 3);
+            off = &flown;
+        } else if (count != 2 && !(c->vis[q[1]] & 0x80)) {
+            ++s->hidden;
             continue;
         }
-        const uint8_t colour = col.flat;
-        if (!(colour & 15) || count < 2) continue;  /* PLOT skips a zero low nibble */
+        G3Colour col;
+        if (!g3_colour(c, q + 2, &col)) return 0;
+        if (col.kind != G3_FLAT) {
+            if (!g3_texface(c, q + 6, count, &col, off)) return 0;
+            continue;
+        }
+        if (!(col.flat & 15) || count < 2) continue;  /* PLOT skips a zero low nibble */
         if (count > 16) {
             s->fail |= G3_FAIL_FULL;
             return 0;
         }
-        G3Prim *p = g3_prim(c, count == 2 ? G3_LINE : G3_POLY, G3_CAMERA, count, colour);
-        if (!p) return 0;
+        const unsigned object = g3_object(c);
+        const unsigned corners = c->wide ? 2 * count : count;
+        G3Prim *p = g3_prim(c, count == 2 ? G3_LINE : G3_POLY, corners + (off ? 2u : 0u), count, col.flat);
+        if (!p || s->fail) return 0;
+        g3_move(s, p, corners, off);
+        p->object = (uint8_t)object;
         p->dither = 1;
-        for (unsigned i = 0; i < count; ++i) {
-            const uint8_t k = g3_rb(c, bank, (uint16_t)(rec + 6 + i));
-            if (k >= c->nv) {
-                s->fail |= G3_FAIL_COMMAND;
-                return 0;
-            }
-            s->vert[p->first + i] = c->cam[k];
-        }
+        if (!g3_corners(c, &s->word[p->first], q + 6, count)) return 0;
         if (count == 2) ++s->lines;
         else ++s->faces;
     }
+}
+
+/* The sign test at $919A, moved into the model. For corners p, q and r with
+ * N = (q - p) x (r - p), the determinant of the camera space corners has
+ * the sign of N . (cof(C) t + scale det(C) p), also for the flattened
+ * matrix of a shadow. eye holds cof(C) t and the factor of p, both with
+ * ten fraction bits. */
+static void g3_eye(G3Ctx *c)
+{
+    const int16_t *C = g3_turn(c);
+    int64_t det = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const int16_t *a = &C[3 * ((i + 1) % 3)], *b = &C[3 * ((i + 2) % 3)];
+        int32_t k[3];
+        for (unsigned j = 0; j < 3; ++j) {
+            const unsigned u = (j + 1) % 3, v = (j + 2) % 3;
+            k[j] = (int32_t)((uint32_t)((int32_t)a[u] * b[v]) - (uint32_t)((int32_t)a[v] * b[u]));
+        }
+        c->eye[i] = (int32_t)(((int64_t)k[0] * c->tx + (int64_t)k[1] * c->ty + (int64_t)k[2] * c->tz) >> 20);
+        if (!i) det = (int64_t)k[0] * C[0] + (int64_t)k[1] * C[1] + (int64_t)k[2] * C[2];
+    }
+    c->eye[3] = (int32_t)(det >> 35) * (c->wide ? 1 : c->m);
+    c->eyed = true;
 }
 
 /* $919A: face visibility from three vertices. The GSU tests the screen
@@ -769,43 +856,56 @@ static uint16_t g3_faces(G3Ctx *c, uint16_t r14, bool *ret)
  * sign of det(v0, v1, v2) in camera space, which also holds behind it. */
 static uint16_t g3_visibility(G3Ctx *c, uint16_t r14)
 {
-    const unsigned bank = c->w1c;
-    unsigned n = g3_rb(c, bank, r14++);
-    for (unsigned i = 0; i < n; ++i) {
-        const uint8_t a = g3_rb(c, bank, r14), b = g3_rb(c, bank, (uint16_t)(r14 + 1));
-        const uint8_t d = g3_rb(c, bank, (uint16_t)(r14 + 2));
-        r14 = (uint16_t)(r14 + 3);
-        if (a >= c->nv || b >= c->nv || d >= c->nv) {
+    const unsigned n = *g3_at(c, r14++);
+    if (!c->eyed) g3_eye(c);
+    const int32_t ex = c->eye[0], ey = c->eye[1], ez = c->eye[2], scale = c->eye[3];
+    const uint8_t *k = NULL;
+    for (unsigned i = 0, left = 0; i < n; ++i, --left, k += 3) {
+        if (!left) {
+            left = G3_STREAM_TAIL / 3;
+            k = g3_at(c, r14);
+            r14 = (uint16_t)(r14 + G3_STREAM_TAIL);
+        }
+        if (k[0] >= c->nv || k[1] >= c->nv || k[2] >= c->nv) {
             c->s->fail |= G3_FAIL_COMMAND;
             return r14;
         }
-        const G3Vert *p = &c->cam[a], *q = &c->cam[b], *r = &c->cam[d];
-        const int64_t cx = (int64_t)q->y * r->z - (int64_t)q->z * r->y;
-        const int64_t cy = (int64_t)q->z * r->x - (int64_t)q->x * r->z;
-        const int64_t cz = (int64_t)q->x * r->y - (int64_t)q->y * r->x;
-        const int64_t det = p->x * cx + p->y * cy + p->z * cz;
+        const G3Vert *p = &c->point[k[0]], *q = &c->point[k[1]], *r = &c->point[k[2]];
+        const int32_t ax = q->x - p->x, ay = q->y - p->y, az = q->z - p->z;
+        const int32_t bx = r->x - p->x, by = r->y - p->y, bz = r->z - p->z;
+        const int32_t wx = ex + scale * p->x, wy = ey + scale * p->y, wz = ez + scale * p->z;
+        int64_t det;
+        if (!c->wide) {
+            det = (int64_t)(ay * bz - az * by) * wx + (int64_t)(az * bx - ax * bz) * wy +
+                  (int64_t)(ax * by - ay * bx) * wz;
+        } else {
+            det = ((int64_t)ay * bz - (int64_t)az * by) * wx + ((int64_t)az * bx - (int64_t)ax * bz) * wy +
+                  ((int64_t)ax * by - (int64_t)ay * bx) * wz;
+        }
         c->vis[i & 255] = det < 0 ? 0x80 : 0;
     }
-    return r14;
+    return (uint16_t)(r14 - (n % (G3_STREAM_TAIL / 3) ? G3_STREAM_TAIL - 3 * (n % (G3_STREAM_TAIL / 3)) : 0));
 }
 
 /* The command interpreter, from $86E4. */
 static void g3_shape(G3Ctx *c, uint16_t start)
 {
-    const unsigned bank = c->w1c;
     G3Scene *s = c->s;
     uint16_t r14 = start, value;
     uint8_t token;
     unsigned guard = 0;
     c->nv = 0;
     c->sp = 0;
+    c->wide = c->eyed = false;
+    c->object = G3_NO_OBJECT;
+    g3_stream_bank(c, c->w1c);
     g3_push(c, 0, G3_RET_END);
     for (;;) {
         if (s->fail || ++guard > 4096) {
             if (guard > 4096) s->fail |= G3_FAIL_COMMAND;
             return;
         }
-        const uint8_t cmd = g3_rb(c, bank, r14++);
+        const uint8_t cmd = *g3_at(c, r14++);
         switch (cmd) {
         case 0x00: goto ret;
         case 0x04: r14 = g3_v8(c, r14, false); continue;
@@ -813,12 +913,12 @@ static void g3_shape(G3Ctx *c, uint16_t start)
         case 0x08: case 0x4c: r14 = g3_v16(c, r14, false); continue;
         case 0x34: r14 = g3_v16(c, r14, true); continue;
         case 0x0c:
-            if (!g3_project(c)) goto ret;
+            s->vertices += c->nv;
             r14 = c->lod18;  /* the face program at ($18) */
             continue;
         case 0x10: {
             /* $8C31: draw the listed sub-programs farthest first. */
-            const unsigned n = g3_rb(c, bank, r14++);
+            const unsigned n = *g3_at(c, r14++);
             if (!n || n > 32) {
                 s->fail |= G3_FAIL_COMMAND;
                 return;
@@ -827,8 +927,8 @@ static void g3_shape(G3Ctx *c, uint16_t start)
             c->sort_left = n;
             c->sort_base = (uint16_t)(r14 + n);
             for (unsigned i = 0; i < n; ++i) {
-                const uint8_t k = g3_rb(c, bank, r14++);
-                c->keys[i] = k < c->nv ? c->vz[k] : 0;
+                const uint8_t k = *g3_at(c, r14++);
+                c->keys[i] = k < c->nv ? (int16_t)g3_depth(c, k) : 0;
             }
             goto sort_next;
         }
@@ -842,7 +942,7 @@ static void g3_shape(G3Ctx *c, uint16_t start)
         }
         case 0x18: case 0x24: case 0x2c: case 0x40: case 0x48: goto ret;
         case 0x1c: {
-            const unsigned n = g3_rb(c, bank, r14++);
+            const unsigned n = *g3_at(c, r14++);
             if (!n) {
                 s->fail |= G3_FAIL_COMMAND;
                 return;
@@ -853,18 +953,18 @@ static void g3_shape(G3Ctx *c, uint16_t start)
         }
             /* fall through: $8700 */
         case 0x20: {
-            const uint16_t w = g3_rw(c, bank, r14);
+            const uint16_t w = g3_at16(c, r14);
             r14 = (uint16_t)(r14 + 1 + w);
             continue;
         }
         case 0x28: {
             /* $8BA4 */
-            const uint8_t idx = g3_rb(c, bank, r14++);
+            const uint8_t idx = *g3_at(c, r14++);
             if (!(c->vis[idx] & 0x80)) {
                 r14 = (uint16_t)(r14 + 2);
                 const uint16_t P = r14;
                 g3_push(c, P, G3_DATA);
-                const uint8_t b = g3_rb(c, bank, P);
+                const uint8_t b = *g3_at(c, P);
                 if (!b) {
                     if (!g3_pop(c, G3_DATA, &value, &token)) return;
                     r14 = (uint16_t)(value + 1);
@@ -874,7 +974,7 @@ static void g3_shape(G3Ctx *c, uint16_t start)
                 g3_push(c, 0, G3_RET_BSP_BACK);
                 continue;
             }
-            const uint16_t w = g3_rw(c, bank, r14);
+            const uint16_t w = g3_at16(c, r14);
             const uint16_t r12 = (uint16_t)(w + r14 + 1);
             const uint16_t P = (uint16_t)(r14 + 2);
             g3_push(c, P, G3_DATA);
@@ -889,7 +989,7 @@ static void g3_shape(G3Ctx *c, uint16_t start)
             g3_push(c, 0, G3_RET_GROUPS);
             continue;
         case 0x44: {
-            const uint16_t w = g3_rw(c, bank, r14);
+            const uint16_t w = g3_at16(c, r14);
             if (c->p56 >= 32) {
                 s->fail |= G3_FAIL_STACK;
                 return;
@@ -898,7 +998,7 @@ static void g3_shape(G3Ctx *c, uint16_t start)
             goto ret;
         }
         case 0x54: {
-            const uint8_t idx = g3_rb(c, bank, r14++);
+            const uint8_t idx = *g3_at(c, r14++);
             r14 = (uint16_t)(r14 + 3);
             (void)idx;  /* both paths skip vertex, colour and size; $A787 draws nothing */
             continue;
@@ -938,7 +1038,7 @@ static void g3_shape(G3Ctx *c, uint16_t start)
                 return;
             }
             c->list[c->p56++] = r12;
-            const uint8_t b = g3_rb(c, bank, P);
+            const uint8_t b = *g3_at(c, P);
             if (!b) goto ret;
             r14 = (uint16_t)(P + b);
             continue;
@@ -960,7 +1060,7 @@ static void g3_shape(G3Ctx *c, uint16_t start)
             best = (int)i;
         }
         c->keys[best] = (int16_t)0x8000;
-        r14 = g3_rw(c, bank, (uint16_t)(c->sort_base + 2 * best));
+        r14 = g3_at16(c, (uint16_t)(c->sort_base + 2 * best));
         g3_push(c, 0, G3_RET_SORT);
         continue;
     }
@@ -982,7 +1082,9 @@ static void g3_draw(G3Ctx *c, uint16_t a20, uint16_t a22, uint16_t a24, unsigned
     c->w4e = g3_w(c, 0x4e);
     c->w52 = (uint16_t)(c->w4e + 0x20u * k);
     g3_matrix(c, a20, a22, a24);
-    ++c->s->shapes;
+    for (unsigned i = 0; i < 9; ++i) c->C8[i] = c->scale < 3 ? (int16_t)(c->C[i] & ~0xff) : c->C[i];
+    G3Scene *s = c->s;
+    ++s->shapes;
     g3_shape(c, c->lod16);
 }
 
@@ -1017,7 +1119,8 @@ static void g3_billboard(G3Ctx *c, uint16_t node, uint16_t hdr)
     if (!n) return;
     if ((uint16_t)(0xf0 - n) & 0x8000) n = 0xf0;
     G3Colour col;
-    if (!g3_colour_index(c, g3_b(c, (uint16_t)(node + 27)), 0, &col)) return;
+    static const int8_t flat[3];
+    if (!g3_colour_index(c, g3_b(c, (uint16_t)(node + 27)), flat, &col)) return;
     if (col.kind == G3_FLAT) return;  /* $42 = 0: nothing */
     const unsigned w = col.mu + 1u;
     const uint16_t half = (uint16_t)((n >> 1) + (n & 1u));
@@ -1030,11 +1133,13 @@ static void g3_billboard(G3Ctx *c, uint16_t node, uint16_t hdr)
         s->fail |= G3_FAIL_BILLBOARD;
         return;
     }
-    G3Prim *p = g3_prim(c, G3_SPRITE, G3_SCREEN, 2, col.sheet);
+    G3Prim *p = g3_prim(c, G3_SPRITE, 4, 1, col.sheet);
     if (!p) return;
-    G3Vert *v = &s->vert[p->first];
-    v[0] = (G3Vert){(int16_t)left, (int16_t)top, (int16_t)n};
-    v[1] = (G3Vert){col.s0, col.t0, (int16_t)w};
+    uint32_t *out = &s->word[p->first];
+    out[0] = g3_pair(left, top);
+    out[1] = n;
+    out[2] = g3_pair(col.s0, col.t0);
+    out[3] = w;
     ++s->sprites;
     G3_TEX_NOTE(c, "sprite", &col, (int)n, (int)w);
 }
@@ -1093,6 +1198,7 @@ static void g3_objects(G3Ctx *c)
             c->w4a = colours;
         }
         c->scale = g3_rb(c, 0, (uint16_t)(hdr + 7));
+        c->m = g3_s8(c->scale < 8 ? 1u << c->scale : 0u);
         {
             uint16_t lod = hdr;
             const uint16_t uz = (uint16_t)z;
@@ -1127,6 +1233,10 @@ static void g3_objects(G3Ctx *c)
                 goto next;
             if (y >= 0 ? (int16_t)(uint16_t)(y - r2 - zh) >= 0 : (int16_t)(uint16_t)(-r2 - y - zh) >= 0)
                 goto next;
+            if (g3_outside(c, r)) {
+                ++s->culled;
+                goto next;
+            }
             ++s->objects;
             g3_draw(c, a20, a22, a24, depth_cue);
         }
@@ -1143,22 +1253,22 @@ static void g3_dots(G3Ctx *c)
     uint16_t x0 = g3_w(c, 0x62), y0 = g3_w(c, 0x2c), z0 = g3_w(c, 0x2e);
     const uint16_t dx = g3_w(c, 0x142), dy = g3_w(c, 0x144), dz = g3_w(c, 0x146);
     const uint16_t rx = g3_w(c, 0x148), ry = g3_w(c, 0x14a), rz = g3_w(c, 0x14c);
+    const unsigned object = g3_points_object(c, NULL);
+    G3Prim *run = NULL;
     for (unsigned row = 0; row < 15; ++row) {
         uint16_t x = x0, y = y0, z = z0;
         for (unsigned k = 0; k < 15; ++k, x = (uint16_t)(x + dx), y = (uint16_t)(y + dy),
                       z = (uint16_t)(z + dz)) {
             if (z & 0x8000) continue;
-            uint16_t zz = z;
-            if ((uint16_t)(0x3000 - zz) & 0x8000) zz = 0x2fff;
-            if (!((uint16_t)(0x100 - zz) & 0x8000)) continue;
-            const int16_t r = (int16_t)g3_rw(c, 0x14, (uint16_t)(0x896c + (zz & 0xfffe)));
-            const uint16_t sx = (uint16_t)(g3_fm((int16_t)x, r) + 0x70);
-            if (sx >= 0xe0) continue;
-            const uint16_t sy = (uint16_t)(g3_fm((int16_t)y, r) + 0x60);
-            if (sy >= 0xc0) continue;
+            const int zz = z > 0x3000 ? 0x2fff : z;
+            if (zz <= 0x100) continue;
+            /* 112 pixels to each side of the centre, 96 above and below. */
+            int sx = (int16_t)x, sy = (int16_t)y;
+            if ((sx < 0 ? -sx : sx) * 16 > zz * 7 || (sy < 0 ? -sy : sy) * 8 > zz * 3) continue;
+            if (s->cx != 0x70) sx += (0x70 - s->cx) * zz / 256;
+            if (s->cy != 0x60) sy += (0x60 - s->cy) * zz / 256;
             /* Nearer than $200: a second pixel below. */
-            g3_dot(c, sx, sy, z < 0x200 ? 2 : 1, 0x0e);
-            ++s->dots;
+            g3_point(c, &run, object, sx, sy, zz, z < 0x200 ? 2 : 1, 0x0e);
         }
         x0 = (uint16_t)(x0 + rx);
         y0 = (uint16_t)(y0 + ry);
@@ -1195,7 +1305,10 @@ static void g3_stars(G3Ctx *c)
     for (unsigned i = 0; i < 9; ++i) M[i] = (int16_t)g3_w(c, (uint16_t)(0xd2 + 2 * i));
     const uint16_t camx = g3_w(c, 0xc6), camy = g3_w(c, 0xc8), camz = g3_w(c, 0xca);
     uint16_t seed = g3_w(c, 0x0140);
-    G3Vert cam[120];
+    /* $AA09: colour by distance. The DS engine turns and projects them. */
+    const uint8_t tint = g3_b(c, 0x1a26);
+    const unsigned object = g3_points_object(c, M);
+    G3Prim *run = NULL;
     for (unsigned i = 0; i < 120; ++i) {
         uint16_t w[3];
         for (unsigned k = 0; k < 3; ++k) w[k] = g3_w(c, (uint16_t)(0x0b52 + 6 * i + 2 * k));
@@ -1210,10 +1323,15 @@ static void g3_stars(G3Ctx *c)
                 keep = z >= 0;
             }
             if (keep || tries == 16) {
-                cam[i].z = z;
-                cam[i].x = (int16_t)(g3_fm((int16_t)dx, M[0]) + g3_fm((int16_t)dy, M[3]) + g3_fm((int16_t)dz, M[6]));
-                cam[i].y = (int16_t)(g3_fm((int16_t)dx, M[1]) + g3_fm((int16_t)dy, M[4]) + g3_fm((int16_t)dz, M[7]));
-                if (!keep) cam[i].z = -1;
+                if (keep && z >= 0x100) {
+                    unsigned hi = (unsigned)z >> 8;
+                    if (hi >= 16) hi = 0;
+                    const uint8_t colour =
+                        tint == 0   ? g3_rb(c, 0x14, (uint16_t)(0xbc6c + 16u * ((120u - i) & 3u) + hi))
+                        : tint == 1 ? g3_rb(c, 0x14, (uint16_t)(0xbcac + hi))
+                                    : 3;
+                    g3_point(c, &run, object, (int16_t)dx, (int16_t)dy, (int16_t)dz, z < 0x400 ? 2 : 1, colour);
+                }
                 break;
             }
             /* $A96F: SUB #6 leaves carry set. */
@@ -1235,31 +1353,6 @@ static void g3_stars(G3Ctx *c)
     }
     s->star_seed = seed;
     s->stars_ran = true;
-    /* $AA09: project and plot, colour by distance. */
-    const uint8_t tint = g3_b(c, 0x1a26);
-    for (unsigned i = 0; i < 120; ++i) {
-        const G3Vert v = cam[i];
-        if (v.z < 0) continue;
-        uint16_t z = (uint16_t)v.z;
-        if (z > 0x3000) z = 0x2fff;
-        if (z < 0x100) continue;
-        const int16_t r = (int16_t)g3_rw(c, 0x14, (uint16_t)(0x896c + (z & 0xfffe)));
-        const uint16_t sx = (uint16_t)(g3_fm(v.x, r) + s->cx);
-        if (sx >= 0xe0) continue;
-        const uint16_t sy = (uint16_t)(g3_fm(v.y, r) + s->cy);
-        if (sy >= 0xc0) continue;
-        unsigned hi = (uint16_t)v.z >> 8;
-        if (hi >= 16) hi = 0;
-        uint8_t colour;
-        if (tint == 0)
-            colour = g3_rb(c, 0x14, (uint16_t)(0xbc6c + 16u * ((120u - i) & 3u) + hi));
-        else if (tint == 1)
-            colour = g3_rb(c, 0x14, (uint16_t)(0xbcac + hi));
-        else
-            colour = 3;
-        g3_dot(c, sx, sy, (uint16_t)v.z < 0x400 ? 2 : 1, colour);
-        ++s->dots;
-    }
 }
 
 /* ---- HUD ($AF81, $AFB8, $AFED) --------------------------------------- */
@@ -1324,68 +1417,112 @@ static unsigned g3_clip_edge(const G3P *in, unsigned n, G3P *out, int axis, int3
     return m;
 }
 
-static G3P g3_screen(const G3Scene *s, int32_t x, int32_t y, int32_t z)
+static inline int32_t g3_bound(int32_t v)
 {
-    if (z > 0x2fff) z = 0x2fff;
-    int32_t sx = s->cx + x * 256 / z, sy = s->cy + y * 256 / z;
-    if (sx < -4096) sx = -4096;
-    if (sx > 4096) sx = 4096;
-    if (sy < -4096) sy = -4096;
-    if (sy > 4096) sy = 4096;
-    return (G3P){sx, sy};
+    return v < -4096 ? -4096 : v > 4096 ? 4096 : v;
 }
 
-/* Projected area and height of each polygon, clipped to the picture,
- * as inputs for the duration model. Integer only, for the ARM9. */
-static void g3_measure(G3Scene *s)
+static G3P g3_screen(const G3Scene *s, int32_t x, int32_t y, int32_t z)
 {
-    unsigned area2 = 0, rows = 0;
-    for (unsigned k = 0; k < s->prims; ++k) {
-        const G3Prim *p = &s->prim[k];
-        if (p->kind != G3_POLY || p->count < 3) continue;
-        const G3Vert *v = &s->vert[p->first];
-        G3P a[48], b[48];
-        unsigned n = 0;
-        /* In front of the near plane and inside the picture, clipping
-         * returns the polygon unchanged: skip it. */
-        bool front = true, inside = true;
-        for (unsigned i = 0; i < p->count && front; ++i) front = v[i].z >= 16;
-        if (front) {
-            for (unsigned i = 0; i < p->count; ++i) {
-                const G3P q = a[i] = g3_screen(s, v[i].x, v[i].y, v[i].z);
-                inside &= q.x >= 0 && q.x <= 224 && q.y >= 0 && q.y <= 192;
-            }
-            n = p->count;
+    const int32_t inverse = (1 << 24) / (z > 0x2fff ? 0x2fff : z);
+    return (G3P){g3_bound(s->cx + (int32_t)((int64_t)x * inverse >> 16)),
+                 g3_bound(s->cy + (int32_t)((int64_t)y * inverse >> 16))};
+}
+
+/* A corner of a primitive in camera space. */
+static void g3_camera(const G3Scene *s, const G3Prim *p, unsigned i, int32_t at[3])
+{
+    const G3Object *o = &s->object[p->object];
+    const uint32_t *w = &s->word[p->first];
+    int32_t x, y, z;
+    if (o->wide) {
+        x = (int16_t)w[2 * i];
+        y = (int32_t)w[2 * i] >> 16;
+        z = (int16_t)w[2 * i + 1];
+    } else {
+        x = (int32_t)(w[i] << 22) >> 22;
+        y = (int32_t)(w[i] << 12) >> 22;
+        z = (int32_t)(w[i] << 2) >> 22;
+    }
+    for (unsigned k = 0; k < 3; ++k) {
+        const int32_t turned = o->wide ? (int32_t)(((int64_t)o->C[k] * x + (int64_t)o->C[3 + k] * y +
+                                                    (int64_t)o->C[6 + k] * z) >> 15)
+                                       : ((o->C[k] * x + o->C[3 + k] * y + o->C[6 + k] * z) >> 8) * o->scale >> 7;
+        at[k] = turned + (o->t[k] >> 1);
+    }
+    if (p->moved) {
+        w += o->wide ? 2u * p->count : p->count;  /* G3_POLY */
+        at[0] += (int16_t)w[0];
+        at[1] += (int32_t)w[0] >> 16;
+        at[2] += (int16_t)w[1];
+    }
+}
+
+/* Projected area and height of a polygon, clipped to the picture. */
+static void g3_extent(const G3Scene *s, const G3Prim *p, unsigned *area2, unsigned *rows)
+{
+    int32_t v[16][3];
+    G3P a[48], b[48];
+    unsigned n = 0;
+    bool front = true, inside = true;
+    for (unsigned i = 0; i < p->count; ++i) {
+        g3_camera(s, p, i, v[i]);
+        front &= v[i][2] >= 16;
+    }
+    for (unsigned i = 0; i < p->count; ++i) {
+        const int32_t *u = v[i], *w = v[i + 1 < p->count ? i + 1 : 0];
+        if (u[2] >= 16) {
+            const G3P q = a[n++] = g3_screen(s, u[0], u[1], u[2]);
+            inside &= q.x >= 0 && q.x <= 224 && q.y >= 0 && q.y <= 192;
         }
-        if (front && inside) goto measured;
-        if (!front) for (unsigned i = 0; i < p->count; ++i) {
-            const G3Vert u = v[i], w = v[i + 1 < p->count ? i + 1 : 0];
-            const bool iu = u.z >= 16, iw = w.z >= 16;
-            if (iu) a[n++] = g3_screen(s, u.x, u.y, u.z);
-            if (iu != iw) {
-                const int32_t t = 16 - u.z, d = w.z - u.z;
-                a[n++] = g3_screen(s, (int32_t)(u.x + (int64_t)(w.x - u.x) * t / d),
-                                   (int32_t)(u.y + (int64_t)(w.y - u.y) * t / d), 16);
-            }
+        if ((u[2] >= 16) != (w[2] >= 16)) {
+            const int32_t t = 16 - u[2], d = w[2] - u[2];
+            a[n++] = g3_screen(s, (int32_t)(u[0] + (int64_t)(w[0] - u[0]) * t / d),
+                               (int32_t)(u[1] + (int64_t)(w[1] - u[1]) * t / d), 16);
         }
+    }
+    /* In front of the near plane and inside the picture, clipping returns
+     * the polygon unchanged. */
+    if (!front || !inside) {
         n = g3_clip_edge(a, n, b, 0, 0, false);
         n = g3_clip_edge(b, n, a, 0, 224, true);
         n = g3_clip_edge(a, n, b, 1, 0, false);
         n = g3_clip_edge(b, n, a, 1, 192, true);
-        if (n < 3) continue;
-    measured:;
-        int32_t sum = 0, top = a[0].y, bottom = a[0].y;
-        for (unsigned i = 0; i < n; ++i) {
-            const G3P c = a[i], d = a[i + 1 < n ? i + 1 : 0];
-            sum += c.x * d.y - d.x * c.y;
-            if (c.y < top) top = c.y;
-            if (c.y > bottom) bottom = c.y;
-        }
-        area2 += (unsigned)(sum < 0 ? -sum : sum);
-        rows += (unsigned)(bottom - top);
     }
-    s->area = area2 / 2;
-    s->rows = rows;
+    if (n < 3) return;
+    int32_t sum = 0, top = a[0].y, bottom = a[0].y;
+    for (unsigned i = 0; i < n; ++i) {
+        const G3P c = a[i], d = a[i + 1 < n ? i + 1 : 0];
+        sum += c.x * d.y - d.x * c.y;
+        if (c.y < top) top = c.y;
+        if (c.y > bottom) bottom = c.y;
+    }
+    *area2 += (unsigned)(sum < 0 ? -sum : sum);
+    *rows += (unsigned)(bottom - top);
+}
+
+/* The size of the scene's polygons on the picture, for the duration model
+ * alone: the DS engine projects for itself. Each launch measures every
+ * fourth polygon, and the last four launches together stand for the whole.
+ * A scene of another size is measured in full. */
+static void g3_measure(G3Scene *s)
+{
+    enum { PARTS = 4 };
+    static struct { unsigned area2[PARTS], rows[PARTS], part, prims; } seen;
+    const unsigned last = seen.prims;
+    unsigned parts = 1;
+    if (s->prims * 4 > last * 5 + 16 || s->prims * 5 + 16 < last * 4) parts = PARTS;
+    seen.prims = s->prims;
+    while (parts--) {
+        seen.part = (seen.part + 1) % PARTS;
+        unsigned area2 = 0, rows = 0;
+        for (unsigned k = seen.part; k < s->prims; k += PARTS)
+            if (s->prim[k].kind == G3_POLY && s->prim[k].count >= 3) g3_extent(s, &s->prim[k], &area2, &rows);
+        seen.area2[seen.part] = area2;
+        seen.rows[seen.part] = rows;
+    }
+    s->area = (seen.area2[0] + seen.area2[1] + seen.area2[2] + seen.area2[3]) / 2;
+    s->rows = seen.rows[0] + seen.rows[1] + seen.rows[2] + seen.rows[3];
 }
 
 /* ---- Entry ------------------------------------------------------------ */
@@ -1398,11 +1535,11 @@ static bool gpu3d_render(const SrGsu *g, const uint8_t *ram, G3Scene *s)
     c->g = g;
     c->ram = ram;
     c->s = s;
-    s->verts = s->prims = 0;
+    s->words = s->prims = s->instances = 0;
     s->fail = 0;
     s->objects = s->shapes = s->vertices = s->faces = s->hidden = 0;
     s->lines = s->dots = s->rects = s->culled = s->billboards = s->textured = 0;
-    s->sprites = s->texfaces = 0;
+    s->sprites = s->texfaces = s->flown = s->area = s->rows = 0;
     s->texture = 0;
     s->clear_right = s->dots_ran = s->hud_ran = s->particles = false;
     s->stars_ran = s->stars_moved = false;

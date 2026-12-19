@@ -18,6 +18,11 @@
  *   renderer meets (drawn, behind the eye or fallback) with its texture.
  * - SF_GPU3D_DUMP_TEX=K also dumps every K-th launch whose native scene
  *   draws a billboard or a textured face.
+ * - SF_GPU3D_RECORD=file (with SF_GPU3D_NATIVE) appends every
+ *   SF_GPU3D_EVERY-th launch for tools/gpu3d/bench.c: ordinal, tick, retired
+ *   instructions and 0 (32-bit little endian), the board RAM at launch and
+ *   the Super FX picture, 224x192 colour indices, two per byte. Player ROM
+ *   data: never commit a record.
  * All guest work runs unchanged, so the host log must match the control. */
 #include <stdlib.h>
 #include <string.h>
@@ -150,8 +155,27 @@ static void dev_native_stop(SrGsu *g, uint64_t instructions, uint8_t *picture) {
     if (dev_scene_csv)
         fprintf(dev_scene_csv, "%u,%u,%d,%#x,%u,%u,%u,%u,%u,%#x,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%llu,%.4f,%u,%#x,%u,%u\n", dev_ordinal,
                 dev_tick0, dev_ok, s->fail, s->objects, s->shapes, s->culled, s->billboards, s->textured, s->texture, s->vertices, s->faces, s->hidden,
-                s->lines, s->dots, s->rects, s->prims, s->verts, s->area, s->rows, (unsigned long long)instructions,
+                s->lines, s->dots, s->rects, s->prims, s->words, s->area, s->rows, (unsigned long long)instructions,
                 same / (224.0 * 192.0), sidefx, first, s->sprites, s->texfaces);
+}
+
+static void dev_record(const SrGsu *g, uint32_t instructions) {
+    static FILE *file;
+    static unsigned every, count;
+    if (!every) {
+        const char *p = getenv("SF_GPU3D_RECORD"), *e = getenv("SF_GPU3D_EVERY");
+        every = e && atoi(e) > 0 ? (unsigned)atoi(e) : 1u;
+        if (p && *p && !(file = fopen(p, "wb"))) abort();
+    }
+    if (!file || count++ % every) return;
+    static uint8_t picture[G3R_W * G3R_H / 2];
+    for (unsigned i = 0; i < sizeof picture; ++i) {
+        const unsigned x = 2 * i % G3R_W, y = 2 * i / G3R_W;
+        picture[i] = (uint8_t)(dev_pixel(g->ram, x, y) | dev_pixel(g->ram, x + 1, y) << 4);
+    }
+    const uint32_t head[4] = {dev_ordinal, dev_tick0, instructions, 0};
+    if (fwrite(head, sizeof head, 1, file) != 1 || fwrite(dev_in, sizeof dev_in, 1, file) != 1 ||
+        fwrite(picture, sizeof picture, 1, file) != 1 || fflush(file)) abort();
 }
 #endif
 
@@ -224,7 +248,7 @@ static void dev_init(void) {
     p = getenv("SF_GPU3D_SCENE");
     if (p && !(dev_scene_csv = fopen(p, "w"))) abort();
     if (dev_scene_csv)
-        fputs("launch,tick,ok,fail,objects,shapes,culled,billboards,textured,texture,vertices,faces,hidden,lines,dots,rects,prims,verts,area,rows,"
+        fputs("launch,tick,ok,fail,objects,shapes,culled,billboards,textured,texture,vertices,faces,hidden,lines,dots,rects,prims,words,area,rows,"
               "instructions,match,sidefx,first,sprites,texfaces\n", dev_scene_csv);
     p = getenv("SF_GPU3D_TEXLOG");
     if (p && *p && !(dev_tex = fopen(p, "w"))) abort();
@@ -265,6 +289,7 @@ unsigned sr_gsu_step(SrGsu *g, unsigned budget) {
 #if defined(SF_GPU3D_NATIVE)
         static uint8_t picture[224 * 192];
         dev_native_stop(g, g->instructions - dev_ins0, picture);
+        dev_record(g, (uint32_t)(g->instructions - dev_ins0));
         const char *b = getenv("SF_GPU3D_BISECT");
         if (b && (unsigned)atoi(b) == dev_ordinal) dev_bisect(g);
 #endif
