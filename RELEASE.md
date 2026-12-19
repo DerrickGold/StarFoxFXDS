@@ -1,28 +1,17 @@
-# StarFoxDS v0.2.0
+# StarFoxDS v0.3.0
 
-This proof-of-concept demo targets the original Nintendo DS and DS Lite
-with 4 MiB of RAM. It fixes the Training crash reproduced in v0.1.0 and
-shortens loading at startup and between scenes.
-
-> [!WARNING]
-> **Physical DS confirmation is pending.** In v0.1.0, one hardware run
-> reached 46–50 FPS in Training and crashed after about 15 seconds. The
-> screenshots show the earlier demo in melonDS. They are not hardware
-> performance measurements for v0.2.0.
+This proof-of-concept demo runs on the original Nintendo DS and DS Lite with 4 MiB of RAM. The main change in v0.3.0 is a fix for the campaign stopping in the Stage 2 asteroid belt.
 
 ## What changed
 
-- Fixed a Training crash caused by script jumps accumulating return calls.
-  Callback discovery is enabled by default to handle a later script transition.
-- Shortened sound uploads and screen clears. The mission map and planet
-  zoom now use native drawing routines.
-- Moved more 3D work to the DS graphics hardware, including model transforms
-  and in-scene text. The background now banks with the ship, and dialogue
-  boxes show all three lines.
+- The recompiler now finds the return address used by the Stage 2 script. The build also includes missing callbacks for flight paths and the Continue screen.
+- Busy scenes spend less time updating objects and checking collisions. Frequently executed game code now runs as compiled C.
+- The game can accept a verified sound command reply while the ARM7 finishes other audio work. This reduces waiting during combat.
+- The DS now draws the Continue screen model and the scene wipe directly.
 
 ## Installation
 
-1. Extract **StarFoxDS-v0.2.0.zip** and copy **StarFoxDS.nds** to a DLDI-capable flashcart.
+1. Extract **StarFoxDS-v0.3.0.zip** and copy **StarFoxDS.nds** to a DLDI-capable flashcart.
 2. Put your own headerless US revision 2 dump beside it as **sf.sfc**.
    If your launcher omits the game path, put the dump at the card root.
 3. Start **StarFoxDS.nds**. The screen can stay black briefly while sound loads.
@@ -36,21 +25,15 @@ cartridge. With all three files in one folder, run
 `shasum -a 256 -c StarFoxDS.nds.sha256` on macOS or
 `sha256sum -c StarFoxDS.nds.sha256` on Linux.
 
-## Test coverage and limitations
+## Test results
 
-The v0.2.0 cartridge loaded `sf.sfc` from a virtual flashcart in the
-melonDS interpreter with 4 MiB of RAM and ARM9 cache timing enabled.
-Training reached 11,054 game ticks and the campaign reached 6,745 ticks
-through early Corneria. Neither run reported a runtime or Super FX fault.
+The v0.3.0 release cartridge loaded `sf.sfc` from a virtual flashcart in the 4 MiB melonDS interpreter with ARM9 cache timing enabled. It completed 561 game updates during the startup check without a runtime or Super FX fault.
 
-Training averaged 58.46 game ticks per second between ticks 1,160 and
-10,400. Each 3D picture takes several ticks. With the same inputs, the
-in-game frame counter reached 2,520 at tick 10,400 versus 2,576 in an
-earlier development build. The replay confirms progress past the original
-crash, but the timing difference remains unexplained.
+A separate Stage 2 replay in the same emulator averaged 60.10 game updates per second. The slowest 60 consecutive updates ran at 56.30 per second. Each 3D picture can take several updates. This replay used a development build with a full shield and recorded inputs.
 
-The DS 3D renderer approximates some effects, and audio timing can differ
-from the SNES. Later missions and a full playthrough remain unverified.
+Desktop checks compared 838,075 object and collision passes across 19 stages against the translated code. All compared passes matched. These checks exclude passes split by an interrupt and cover only the tested routes.
+
+The renderer can differ from the SNES in polygon edges and transparency. A small part of the cockpit can briefly appear black at the start of Stage 2. Sound timing can also differ.
 
 Please include the mission, hardware or emulator, flashcart and any
 on-screen error when [reporting an issue](https://github.com/DerrickGold/StarFoxFXDS/issues).

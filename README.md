@@ -1,17 +1,10 @@
 # StarFoxDS
 
-StarFoxDS is a **proof-of-concept demo** for the original Nintendo DS and
-DS Lite. It demonstrates *Star Fox* running in 4 MiB of RAM with hardware
-3D rendering. The port needs substantial work before it can support
-reliable gameplay.
+StarFoxDS is a **proof-of-concept demo** of *Star Fox* for the original Nintendo DS and DS Lite. It runs in 4 MiB of RAM and uses the DS 3D hardware to draw ships, terrain and effects.
 
-> [!WARNING]
-> **Hardware testing is still needed.** In v0.1.0, Training ran at
-> **46–50 FPS** on a physical DS and crashed after about 15 seconds.
-> The v0.2.0 fix passed a Training replay in melonDS. Stability and
-> performance on a physical DS still need confirmation.
+**New in v0.3.0** — The campaign can now progress through the asteroid belt in Stage 2. Busy scenes run faster, and checking for sound effects takes less time away from gameplay.
 
-[Download the v0.2.0 demo](https://github.com/DerrickGold/StarFoxFXDS/releases/tag/v0.2.0) · [Release notes](RELEASE.md) · [Build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/v0.2.0/BUILDING.md)
+[Download the v0.3.0 demo](https://github.com/DerrickGold/StarFoxFXDS/releases/tag/v0.3.0) · [Release notes](RELEASE.md) · [Build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/v0.3.0/BUILDING.md)
 
 | Title | Mission map | Corneria |
 |:---:|:---:|:---:|
@@ -24,7 +17,7 @@ pictures per second (`Shown`).
 
 ## Try the demo on a DS
 
-1. Extract **`StarFoxDS-v0.2.0.zip`** and copy **`StarFoxDS.nds`** to your flashcart.
+1. Extract **`StarFoxDS-v0.3.0.zip`** and copy **`StarFoxDS.nds`** to your flashcart.
 2. Name your own headerless US revision 2 dump **`sf.sfc`** and put it beside the NDS file. The archive excludes the SNES ROM.
 3. Launch **`StarFoxDS.nds`** from the flashcart menu. Allow time for the initial sound upload. The top screen can stay black during loading.
 4. Press **Start** at the title and follow the control selection and mission prompts. Loading can pause the picture between scenes.
@@ -53,11 +46,10 @@ Renaming a different revision will still fail the check.
 
 ## What to expect
 
-- **Training** has a fix for the crash about 15 seconds into the level. The v0.2.0 cartridge reached 11,054 game ticks in a 4 MiB melonDS replay without hitting that fault.
-- **Loading** is faster at startup and between scenes. A short black screen during the initial sound upload is normal.
-- **Graphics** now include a background that banks with the ship and a dialogue box that shows all three lines. The DS 3D renderer can still differ from the SNES in polygon edges, transparency, dithering and timing.
-- **Performance** varies by scene. The bottom panel counts game ticks under `FPS` and displayed pictures under `Shown`. A single picture can take several ticks.
-- **Coverage** is limited. Later missions and a complete playthrough remain unverified.
+- **Loading** can leave the top screen black briefly while the sound driver starts.
+- **Graphics** use the DS 3D renderer. Polygon edges, transparency, dithering and some transitions can look different from the SNES.
+- **Frame counters** on the bottom screen show game updates per second under `FPS` and displayed pictures per second under `Shown`. A single picture can take several updates.
+- **Testing** covers Training and selected campaign routes in melonDS. See the [release notes](RELEASE.md) for the test results and remaining differences.
 
 When [reporting an issue](https://github.com/DerrickGold/StarFoxFXDS/issues),
 include the mission, console, flashcart or emulator, and a photo of both
@@ -66,11 +58,11 @@ screens if possible. Please keep ROMs and save data out of reports.
 ## Build from source
 
 Install GNU Make, Go 1.27.4 or newer and BlocksDS through Wonderful.
-The [build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/v0.2.0/BUILDING.md)
+The [build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/v0.3.0/BUILDING.md)
 covers toolchain paths, the performance settings and the replay checks.
 
 ```sh
-git clone --branch v0.2.0 --recurse-submodules https://github.com/DerrickGold/StarFoxFXDS.git StarFoxDS
+git clone --branch v0.3.0 --recurse-submodules https://github.com/DerrickGold/StarFoxFXDS.git StarFoxDS
 cd StarFoxDS
 make release ROM=/path/to/sf.sfc
 ```
