@@ -6,25 +6,25 @@ DS Lite. It demonstrates *Star Fox* running in 4 MiB of RAM with hardware
 reliable gameplay.
 
 > [!WARNING]
-> **Known crash on real hardware.** In one test on a physical DS, Training
-> ran at **46–50 FPS** and crashed after **about 15 seconds**.
-> The roughly 58 FPS shown in the screenshots came from a different scene
-> in the melonDS emulator.
+> **Hardware testing is still needed.** In v0.1.0, Training ran at
+> **46–50 FPS** on a physical DS and crashed after about 15 seconds.
+> The v0.2.0 fix passed a Training replay in melonDS. Stability and
+> performance on a physical DS still need confirmation.
 
-[Download the v0.1.0 demo](https://github.com/DerrickGold/StarFoxFXDS/releases/tag/v0.1.0) · [Release notes](RELEASE.md) · [Build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/main/BUILDING.md)
+[Download the v0.2.0 demo](https://github.com/DerrickGold/StarFoxFXDS/releases/tag/v0.2.0) · [Release notes](RELEASE.md) · [Build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/v0.2.0/BUILDING.md)
 
 | Title | Mission map | Corneria |
 |:---:|:---:|:---:|
 | ![Title screen with the Start prompt](screenshots/title.png) | ![Mission map showing the route from Corneria](screenshots/map.png) | ![Flying over Corneria in pursuit of two targets](screenshots/corneria.png) |
 
-These are 256 × 192 captures from melonDS. In the
+These 256 × 192 captures show v0.1.0 in melonDS. In the
 [dual-screen Corneria capture](screenshots/both-screens.png), the panel
 reports 58.4 emulated video ticks per second (`FPS`) and 14.9 displayed
 pictures per second (`Shown`).
 
 ## Try the demo on a DS
 
-1. Extract **`StarFoxDS-v0.1.0.zip`** and copy **`StarFoxDS.nds`** to your flashcart.
+1. Extract **`StarFoxDS-v0.2.0.zip`** and copy **`StarFoxDS.nds`** to your flashcart.
 2. Name your own headerless US revision 2 dump **`sf.sfc`** and put it beside the NDS file. The archive excludes the SNES ROM.
 3. Launch **`StarFoxDS.nds`** from the flashcart menu. Allow time for the initial sound upload. The top screen can stay black during loading.
 4. Press **Start** at the title and follow the control selection and mission prompts. Loading can pause the picture between scenes.
@@ -53,10 +53,11 @@ Renaming a different revision will still fail the check.
 
 ## What to expect
 
-- **Tested route** includes the title, mission map and early Corneria flight in the stock-memory melonDS interpreter using an emulated flashcart.
-- **Emulator timing** for 225 Corneria updates was 15.82 seconds in melonDS versus 14.98 seconds on the SNES reference. The comparison excludes loading and the approach. It covers only that stretch of Corneria.
-- **Graphics** can differ from the SNES in polygon edges, transparency, dithering and timing. The 3D renderer uses the Super FX path for unsupported scenes.
-- **Stability** remains a work in progress. The Training crash in v0.1.0 is reproduced and fixed in the source, but the fix has not been confirmed on a physical DS. Later missions and a full playthrough remain unverified.
+- **Training** has a fix for the crash about 15 seconds into the level. The v0.2.0 cartridge reached 11,054 game ticks in a 4 MiB melonDS replay without hitting that fault.
+- **Loading** is faster at startup and between scenes. A short black screen during the initial sound upload is normal.
+- **Graphics** now include a background that banks with the ship and a dialogue box that shows all three lines. The DS 3D renderer can still differ from the SNES in polygon edges, transparency, dithering and timing.
+- **Performance** varies by scene. The bottom panel counts game ticks under `FPS` and displayed pictures under `Shown`. A single picture can take several ticks.
+- **Coverage** is limited. Later missions and a complete playthrough remain unverified.
 
 When [reporting an issue](https://github.com/DerrickGold/StarFoxFXDS/issues),
 include the mission, console, flashcart or emulator, and a photo of both
@@ -65,11 +66,11 @@ screens if possible. Please keep ROMs and save data out of reports.
 ## Build from source
 
 Install GNU Make, Go 1.27.4 or newer and BlocksDS through Wonderful.
-The [build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/main/BUILDING.md)
+The [build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/v0.2.0/BUILDING.md)
 covers toolchain paths, the performance settings and the replay checks.
 
 ```sh
-git clone --recurse-submodules https://github.com/DerrickGold/StarFoxFXDS.git StarFoxDS
+git clone --branch v0.2.0 --recurse-submodules https://github.com/DerrickGold/StarFoxFXDS.git StarFoxDS
 cd StarFoxDS
 make release ROM=/path/to/sf.sfc
 ```

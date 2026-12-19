@@ -1,39 +1,56 @@
-# StarFoxDS v0.1.0
+# StarFoxDS v0.2.0
 
-This **proof-of-concept demo** runs in 4 MiB of RAM on the original
-Nintendo DS and DS Lite. It needs substantial work before it can support
-reliable gameplay.
+This proof-of-concept demo targets the original Nintendo DS and DS Lite
+with 4 MiB of RAM. It fixes the Training crash reproduced in v0.1.0 and
+shortens loading at startup and between scenes.
 
 > [!WARNING]
-> **Known crash on real hardware.** In one test on a physical DS, Training
-> ran at **46–50 FPS** and crashed after **about 15 seconds**.
-> The roughly 58 FPS shown in the screenshots came from a different scene
-> in the melonDS emulator.
+> **Physical DS confirmation is pending.** In v0.1.0, one hardware run
+> reached 46–50 FPS in Training and crashed after about 15 seconds. The
+> screenshots show the earlier demo in melonDS. They are not hardware
+> performance measurements for v0.2.0.
+
+## What changed
+
+- Fixed a Training crash caused by script jumps accumulating return calls.
+  Callback discovery is enabled by default to handle a later script transition.
+- Shortened sound uploads and screen clears. The mission map and planet
+  zoom now use native drawing routines.
+- Moved more 3D work to the DS graphics hardware, including model transforms
+  and in-scene text. The background now banks with the ship, and dialogue
+  boxes show all three lines.
 
 ## Installation
 
-Download **StarFoxDS-v0.1.0.zip**, extract it and place **StarFoxDS.nds**
-beside your own headerless US revision 2 ROM named **sf.sfc** on a
-DLDI-capable flashcart. If your launcher omits the game path, place the ROM
-at the card root. Allow time for sound loading at startup.
+1. Extract **StarFoxDS-v0.2.0.zip** and copy **StarFoxDS.nds** to a DLDI-capable flashcart.
+2. Put your own headerless US revision 2 dump beside it as **sf.sfc**.
+   If your launcher omits the game path, put the dump at the card root.
+3. Start **StarFoxDS.nds**. The screen can stay black briefly while sound loads.
 
-The ROM is supplied separately. Check its SHA-256 against
-`82e39dfbb3e4fe5c28044e80878392070c618b298dd5a267e5ea53c8f72cc548`.
+The archive excludes the SNES ROM. The required file is 1,048,576 bytes
+and has SHA-256 `82e39dfbb3e4fe5c28044e80878392070c618b298dd5a267e5ea53c8f72cc548`.
+No Super FX BIOS is required.
 
-The separate **StarFoxDS.nds.sha256** file covers both the ZIP and the
-extracted cartridge. With all three files in one folder, run
+The separate **StarFoxDS.nds.sha256** file covers the ZIP and extracted
+cartridge. With all three files in one folder, run
 `shasum -a 256 -c StarFoxDS.nds.sha256` on macOS or
 `sha256sum -c StarFoxDS.nds.sha256` on Linux.
 
-## Test coverage and known issues
+## Test coverage and limitations
 
-The 4 MiB melonDS interpreter loaded the demo from a virtual FAT card
-and reached Corneria through the title and map. In the emulator, 225
-Corneria updates took 15.82 seconds versus 14.98 seconds in the SNES
-reference. This measurement excludes loading and the approach.
+The v0.2.0 cartridge loaded `sf.sfc` from a virtual flashcart in the
+melonDS interpreter with 4 MiB of RAM and ARM9 cache timing enabled.
+Training reached 11,054 game ticks and the campaign reached 6,745 ticks
+through early Corneria. Neither run reported a runtime or Super FX fault.
 
-The DS 3D renderer approximates some effects. The Corneria emulator run
-passed its runtime fault checks, but picture and frame timing differences
-remain. The Training crash has since been reproduced and fixed in the
-source. This release still contains it.
-Please report the mission and hardware or emulator details with any issues.
+Training averaged 58.46 game ticks per second between ticks 1,160 and
+10,400. Each 3D picture takes several ticks. With the same inputs, the
+in-game frame counter reached 2,520 at tick 10,400 versus 2,576 in an
+earlier development build. The replay confirms progress past the original
+crash, but the timing difference remains unexplained.
+
+The DS 3D renderer approximates some effects, and audio timing can differ
+from the SNES. Later missions and a full playthrough remain unverified.
+
+Please include the mission, hardware or emulator, flashcart and any
+on-screen error when [reporting an issue](https://github.com/DerrickGold/StarFoxFXDS/issues).

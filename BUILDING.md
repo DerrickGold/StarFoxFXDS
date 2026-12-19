@@ -53,7 +53,7 @@ reads a fixed list of files and produces these outputs.
 | Output under `build/release/` | Purpose |
 | --- | --- |
 | `StarFoxDS.nds` | Original DS cartridge, external ROM required |
-| `StarFoxDS-v0.1.0.zip` | Cartridge, player guide, release notes, screenshots and license notices |
+| `StarFoxDS-v0.2.0.zip` | Cartridge, player guide, release notes, screenshots and license notices |
 | `StarFoxDS.nds.sha256` | Digests of the cartridge and ZIP |
 
 Keep the ZIP and checksum file as release assets outside Git. Use
@@ -82,8 +82,8 @@ The build prints the timing, renderer and upload switches before translation.
 
 The [3D renderer](tools/gpu3d/README.md) draws supported shapes using the
 DS geometry engine. Textures use VRAM bank D, leaving bank C for the ARM7
-sample cache. `GPU3D_TEXTURES=0` preserves the larger cache and sends
-textured launches back to the Super FX. `GPU3D=0` uses the software
+sample cache. `GPU3D_TEXTURES=0` preserves the larger cache but omits billboards,
+in-scene text and textured faces. `GPU3D=0` uses the software
 renderer throughout. [Native uploads](port/upload.h) accelerate loading
 screens. Ordinary playback keeps individual audio port accesses.
 
