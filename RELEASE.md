@@ -34,5 +34,6 @@ reference. This measurement excludes loading and the approach.
 
 The DS 3D renderer approximates some effects. The Corneria emulator run
 passed its runtime fault checks, but picture and frame timing differences
-remain. The cause of the Training crash on hardware is still unknown.
+remain. The Training crash has since been reproduced and fixed in the
+source. This release still contains it.
 Please report the mission and hardware or emulator details with any issues.

@@ -28,7 +28,9 @@ if [ "$rc" -ne 0 ] || grep -Eq '^\[(unresolved-|missing-mx-variant)|^SF error' "
     echo "Campaign host run failed, see $log" >&2
     exit 1
 fi
-test "$(grep -c '^Route step' "$log")" -ge 7 && grep -q '^Route level 1' "$log" || {
+steps=7
+if [ "${SF_CAMPAIGN_MODE:-}" = training ]; then steps=4; fi
+test "$(grep -c '^Route step' "$log")" -ge "$steps" && grep -q '^Route level 1' "$log" || {
     echo "The route did not reach the first level, see $log" >&2
     exit 1
 }

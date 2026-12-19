@@ -16,8 +16,7 @@ if [ "${DISCOVERY:-0}" = 1 ]; then
     mkdir -p build/fit
     set -- --experimental-callback-records --experimental-command-streams \
         --experimental-direct-width-demand --experimental-sparse-dispatch \
-        --indirect-target-report build/fit/targets.json \
-        -fpacked-flow -fpacked-narrow -fpacked-literals -fpacked-families -fdirect-routes "$@"
+        --indirect-target-report build/fit/targets.json -fpacked-flow "$@"
 fi
 build/tools/v2regen regen --rom "$ROM" --cfg-dir "${SF_CFG_DIR:-recomp}" \
     --out-dir "$out" --funcs-out "$out/funcs.h" \

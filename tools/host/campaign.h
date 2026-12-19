@@ -37,8 +37,22 @@ static uint32_t campaign_keys(const Ppu *p) {
     static unsigned next, left, swaps, since_swap, level_tick;
     static int last_page = -1;
     static bool scramble, restarted;
+    /* SF_CAMPAIGN_MODE=training keeps TRAINING selected: skip Down, then
+     * play from the first mode 2 screen after the controls screen. */
+    static int training = -1;
+    if (training < 0) {
+        const char *route = getenv("SF_CAMPAIGN_MODE");
+        training = route && !strcmp(route, "training");
+    }
     const unsigned mode = PPU_mode(p), phase = g_ram[0], frame = word(0x15bb);
     uint32_t keys = 0;
+    if (training) {
+        if (next == 3 && !left) next = 4;
+        if (next == 5 && !left) {
+            next = STEPS;
+            scramble = true;
+        }
+    }
     /* After a game over the game returns to the controls screen. Take the
      * route from there once more, from step 3. */
     if (level_tick && !restarted && mode == 1 && phase == 0x18 && frame < 43) {

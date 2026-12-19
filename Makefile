@@ -39,7 +39,8 @@ GSU_GUARDED ?= 0
 HDMA_STABLE ?= $(PERFORMANCE)
 GPU3D ?= $(if $(filter 1 2,$(CAMERA_PROBE) $(GPU_BOUND)),0,$(PERFORMANCE))
 GPU3D_PACE ?= model
-DISCOVERY ?= 0
+# Follows object script callbacks the static tables miss. 0 crashes in Training.
+DISCOVERY ?= 1
 export DISCOVERY
 CONTACT ?= $(clock_fast)
 GPU3D_TEXTURES ?= 1
@@ -78,7 +79,7 @@ help:
 	@echo 'make [release]  External sf.sfc on DLDI. Write the NDS, ZIP and SHA-256 file to build/release/'
 	@echo 'make debug      Private test cartridge with embedded ROM (build/debug/StarFoxDS.nds)'
 	@echo 'make run        Launch the debug cartridge in timed 4 MiB melonDS interpreter mode'
-	@echo 'DISCOVERY=1     Experimental callback discovery and sparse runtime (see docs/CARTRIDGE.md)'
+	@echo 'DISCOVERY=1     Callback discovery and sparse dispatch, on by default. 0 crashes in Training (see docs/CARTRIDGE.md)'
 	@echo 'make regen      Translate the CPU and Super FX programs without packaging'
 	@echo 'make clean      Remove Make outputs, retaining independent reference captures'
 	@echo 'FAST_BOOT=0 restores the single-byte IPL handshake and full PCM cache'

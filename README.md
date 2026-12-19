@@ -56,7 +56,7 @@ Renaming a different revision will still fail the check.
 - **Tested route** includes the title, mission map and early Corneria flight in the stock-memory melonDS interpreter using an emulated flashcart.
 - **Emulator timing** for 225 Corneria updates was 15.82 seconds in melonDS versus 14.98 seconds on the SNES reference. The comparison excludes loading and the approach. It covers only that stretch of Corneria.
 - **Graphics** can differ from the SNES in polygon edges, transparency, dithering and timing. The 3D renderer uses the Super FX path for unsupported scenes.
-- **Stability** remains a work in progress. The cause of the Training crash is unknown. Later missions and a full playthrough remain unverified.
+- **Stability** remains a work in progress. The Training crash in v0.1.0 is reproduced and fixed in the source, but the fix has not been confirmed on a physical DS. Later missions and a full playthrough remain unverified.
 
 When [reporting an issue](https://github.com/DerrickGold/StarFoxFXDS/issues),
 include the mission, console, flashcart or emulator, and a photo of both

@@ -81,6 +81,11 @@ through the controls screen and the map. Pass enough ticks, for example
 handlers that shots reach are listed statically, as described in
 [Static callback coverage](../../docs/CARTRIDGE.md#static-callback-coverage).
 
+`SF_CAMPAIGN_MODE=training` keeps TRAINING selected instead and starts the
+play in the training level, about 1,150 host ticks in. It reproduces the
+[Training crash](../../docs/CARTRIDGE.md#the-training-crash) of v0.1.0
+within 1,000 ticks with any play.
+
 Any host replay also accepts `SF_KEYS=file` in the same `--guest-keys`
 format, and `SF_SHOTS=5000,5100` or `SF_SHOTS=every:100` with
 `SF_SHOT_DIR` to save pictures as `tick-NNNNN.ppm`.

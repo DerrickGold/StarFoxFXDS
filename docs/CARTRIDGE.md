@@ -2581,8 +2581,10 @@ and composition requirements are met.
 
 ### Experimental command and callback discovery
 
-With a matching compiler checkout, set `DISCOVERY=1` to regenerate a private
-configuration. The build removes the marked command and callback blocks,
+`DISCOVERY=1` is the default. The v0.1.0 release was built without it and
+stops about 15 seconds into Training with `exit(43947)`, on a DS and in
+the host replay alike (see [the Training crash](#the-training-crash)).
+`DISCOVERY=0` restores that configuration for comparison. The build removes the marked command and callback blocks,
 then appends the small bank fragments under `recomp/discovery/`. These
 fragments declare the additional script bank, mark an instruction operand
 as data, enable field discovery in bank 07 and preserve detached callback
@@ -2614,7 +2616,7 @@ This configuration was tested with `snesrecomp-go` at `62ce4de` and
 `snesrecomp-nds` at `77ce916`. The compiler reports its evidence in
 `build/fit/targets.json`. The DS
 profile uses stream-fed pushed tables, record callbacks, command walking,
-direct width demand, sparse dispatch and packed call/flow options. It
+direct width demand, sparse dispatch and packed flow. It
 leaves the broader non-stream table scan off. The build checks the
 generated registry for 167 commands, 52 default callbacks and 557
 supplemental callbacks at M1/X0. These checks establish coverage of
@@ -2636,6 +2638,35 @@ included all 1,629 known callbacks. It emitted 5,192 CPU variants
 and left 31,492 bytes of final heap on the stock 4 MiB target.
 Seven indirect sites remain guarded. The host campaign completed
 30,000 ticks and matched all 23,579 tick records before the old failure.
+
+#### The Training crash
+
+Four host plays of Training on the v0.1.0 configuration stopped 885 to 985
+ticks after the level began, with the recursion limit at `$04:805F` and
+`SF error 1` at `$04:83D9`. The same cartridge code in the timed
+interpreter stopped at the same ticks with `exit(43947)` from `0x2013ccf`,
+the message a physical DS showed. With `DISCOVERY=1` the same four plays
+ran 9,000 ticks without an error.
+
+#### Packed options and speed
+
+Only `-fpacked-flow` is enabled. The first version of this profile also
+set `-fpacked-narrow`, `-fpacked-literals`, `-fpacked-families` and
+`-fdirect-routes`. That build ran one unsplit 30,424 byte packed executor
+from main RAM. In the three builds tried without flow but with literals and
+families, the fit step reported "compiler layout already specified" and
+skipped the split. With flow alone
+the split works and an 8,156 byte executor stays in ITCM. Timed
+interpreter, Training with no input:
+
+| Build | Ticks 1160-2030 (FPS) | Model time, ticks 1200-2000 (s) | Instruction cache misses | Final free heap (B) |
+| --- | ---: | ---: | ---: | ---: |
+| v0.1.0 configuration | 52.6 | 14.656 | 3,621,752 | 4,444 |
+| All packed options and direct routes | 47.8 | 16.306 | 5,631,387 | 22,884 |
+| `-fpacked-flow` only | 51.0 | 15.078 | 3,564,983 | 28,444 |
+
+With no packed option the image is 13,852 bytes too large. The three builds
+without flow missed by 23,036 to 53,244 bytes.
 
 The stock timed interpreter completed the 225-update flight in 21.897 s,
 compared with 14.975 s in the original. Treat this as **timing only**.
