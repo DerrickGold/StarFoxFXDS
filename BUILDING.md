@@ -76,20 +76,29 @@ The build prints the timing, renderer and upload switches before translation.
 | --- | --- |
 | CPU | Compact `-O1`, packed runs, relocated loops, `CLOCKS=1`, `CLOCK_LOOPS=1` and `COARSE=1` |
 | Super FX | `GSU_CLUSTERS`, `GSU_EDGE_LOCALS`, `GSU_BRANCHES`, `GSU_MASKS`, `GSU_LAYOUT` and `GSU_MATH` |
-| Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `TILT=1`, `CLIP_HEIGHT=1`, `HDMA_STABLE=1` and `POLYGONS=1` |
-| Game hooks | Guarded object contact checks (`CONTACT=1`) and native sound bank transfers (`UPLOAD=1`) |
+| Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `TILT=1`, `CLIP_HEIGHT=1` and `HDMA_STABLE=1`. `POLYGONS=1` counts with `GPU3D=0` only |
+| Game hooks | Guarded object contact checks (`CONTACT=1`), passes over the live objects (`OBJECTS=1`) and native sound bank transfers (`UPLOAD=1`) |
 | Memory and boot | `FIT=1`, paged ROM and ARM7 audio. `FAST_BOOT=1` with `UPLOAD=0` only |
 
 The [3D renderer](tools/gpu3d/README.md) draws supported shapes using the
 DS geometry engine. Textures use VRAM bank D, leaving bank C for the ARM7
 sample cache. `GPU3D_TEXTURES=0` preserves the larger cache but omits billboards,
 in-scene text and textured faces. `GPU3D=0` uses the software
-renderer throughout. [Native uploads](port/upload.h) accelerate loading
+renderer throughout. With the other defaults it works in the desktop checks only
+(`make regen`): the cartridge no longer fits in 4 MiB (12-19).
+[Native uploads](port/upload.h) accelerate loading
 screens. Ordinary playback keeps individual audio port accesses.
+
+Most of the game is stored as packed records that an interpreter runs, which
+saves memory. The blocks in [compact-hot-pcs.txt](recomp/compact-hot-pcs.txt)
+run every frame somewhere in the campaign and stay ordinary C, several times
+faster. After a change to the game configuration, count them again with
+`sh tools/host/hot.sh` and rebuild. `sh tools/host/hot.sh 0.5` keeps more
+blocks, for more memory.
 
 The clocked scheduler uses [constant CPU block costs](port/schedule.h)
 and settles the clock before observable events. `CLOCKS=0` also turns
-off the dependent loop, contact, upload and coarse timing defaults.
+off the dependent loop, contact, object, upload and coarse timing defaults.
 `CLOCK_WINDOWS=1` selects [resumable loops](tools/cadence/README.md#resumable-cpu-loops)
 and disables coarse timing unless explicitly overridden.
 
@@ -125,6 +134,20 @@ palette checkpoints against [independent Snes9x captures](tools/cadence/README.m
 and exercises Start separately. With GPU3D, the final picture lives outside
 guest VRAM. Use the [software replay](tools/cadence/README.md#clocked-replay)
 for VRAM comparisons. The logs and PPM images are in `build/host`.
+
+Three more checks cover the whole campaign. Each needs a `make debug` or
+`make regen` first.
+
+```sh
+sh tools/host/tour.sh       # flies all 19 stages and stops at missing code
+sh tools/objects/check.sh   # the same flights, native passes against translated ones
+sh tools/warp.sh 2 - shield build/debug/StarFoxDS.nds build/debug/stage2.nds
+```
+
+The last one copies a debug cartridge that starts the campaign at stage 2 with
+a full shield. `continue` in place of the number opens the Continue screen.
+The copy contains your ROM, as every debug cartridge does.
+
 These tests do not measure DS speed or compare every pixel. For a different
 window, use e.g. `SF_INTERVAL=1 SF_CAPTURE=1 sh tools/host/run.sh 226`.
 

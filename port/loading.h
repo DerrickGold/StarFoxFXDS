@@ -12,6 +12,7 @@
  * are the wait: the laps between them took another 0.07 s each. */
 #ifndef STARFOXDS_LOADING_H
 #define STARFOXDS_LOADING_H
+#include "snes/ppu.h"
 #if defined(SF_HOST)
 #include <stdlib.h>
 #endif

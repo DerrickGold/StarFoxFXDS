@@ -1786,9 +1786,8 @@ static void g3_measure(G3Scene *s)
 
 /* ---- Entry ------------------------------------------------------------ */
 
-/* Translate one launch of $01:AC1D. ram is the board RAM at launch, 32 KiB.
- * Returns false when something was left out of the scene (fail). */
-static bool gpu3d_render(const SrGsu *g, const uint8_t *ram, G3Scene *s)
+/* An empty scene. ram is the board RAM at launch, 32 KiB. */
+static G3Ctx *g3_begin(const SrGsu *g, const uint8_t *ram, G3Scene *s)
 {
     static G3Ctx ctx;
     G3Ctx *c = &ctx;
@@ -1798,8 +1797,7 @@ static bool gpu3d_render(const SrGsu *g, const uint8_t *ram, G3Scene *s)
     s->words = s->prims = s->instances = 0;
     s->fail = s->lost = 0;
     s->skipped = 0;
-    s->spare_words = G3_SPARE_WORDS;
-    s->spare_prims = G3_SPARE_PRIMS;
+    s->spare_words = s->spare_prims = 0;
     s->objects = s->shapes = s->vertices = s->faces = s->hidden = 0;
     s->lines = s->dots = s->rects = s->culled = s->billboards = s->textured = 0;
     s->sprites = s->texfaces = s->flown = s->area = s->rows = 0;
@@ -1809,7 +1807,44 @@ static bool gpu3d_render(const SrGsu *g, const uint8_t *ram, G3Scene *s)
     s->stars_ran = s->stars_moved = false;
     s->cx = (int16_t)g3_w(c, 0x34);
     s->cy = (int16_t)g3_w(c, 0x36);
+    c->pass1 = false;
     memcpy(c->vis, ram + 0x0e72, sizeof c->vis);
+    return c;
+}
+
+/* Translate one launch of $01:840A, the model on the Continue screen. The
+ * program is the shape setup at $8456 for one model in the middle of the
+ * view: header at $1A, angles at $20 to $24, distance at $2A. The player
+ * turns the model and picks others, so every model can come. */
+static bool gpu3d_render_one(const SrGsu *g, const uint8_t *ram, G3Scene *s)
+{
+    G3Ctx *c = g3_begin(g, ram, s);
+    const uint16_t hdr = g3_w(c, 0x1a);
+    c->tx = (int16_t)g3_w(c, 0x26);
+    c->ty = (int16_t)g3_w(c, 0x28);
+    c->tz = (int16_t)g3_w(c, 0x2a);
+    c->w4a = g3_rw(c, 0, (uint16_t)(hdr + 0x12));
+    c->scale = g3_rb(c, 0, (uint16_t)(hdr + 7));
+    c->m = g3_s8(c->scale < 8 ? 1u << c->scale : 0u);
+    c->w1c = g3_rb(c, 0, (uint16_t)(hdr + 2));
+    c->lod16 = g3_rw(c, 0, hdr);
+    c->lod18 = g3_rw(c, 0, (uint16_t)(hdr + 3));
+    c->w48 = g3_w(c, 0x48);
+    c->w44 = g3_w(c, 0x44);
+    c->w46 = g3_w(c, 0x46);
+    ++s->objects;
+    g3_draw(c, g3_w(c, 0x20), g3_w(c, 0x22), g3_w(c, 0x24), g3_b(c, 0x01a4));
+    g3_measure(s);
+    return !s->fail;
+}
+
+/* Translate one launch of $01:AC1D. Returns false when something was left
+ * out of the scene (fail). */
+static bool gpu3d_render(const SrGsu *g, const uint8_t *ram, G3Scene *s)
+{
+    G3Ctx *c = g3_begin(g, ram, s);
+    s->spare_words = G3_SPARE_WORDS;
+    s->spare_prims = G3_SPARE_PRIMS;
     s->clear_right = g3_b(c, 0x01b2) != 0;
     const uint16_t trail = g3_w(c, 0x019e);
     if (trail & 0x8000) g3_stars(c);

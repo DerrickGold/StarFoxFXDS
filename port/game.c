@@ -141,21 +141,30 @@ static void suspend(void *context)
 #endif
 #if defined(SF_CONTACT_PROBE)
 #include "../tools/contact/probe.h"
-#elif defined(SF_CONTACT_CHECK)
-#include "../tools/contact/hooks.h"
 #else
 #define SF_CONTACT_PROBE_IRQ(vector, begin) ((void)0)
 #endif
 #if SF_CLOCKS
 #include "schedule.h"
 #endif
-#if SF_CONTACT
-#include "contact.h"
-#endif
 #if SF_UPLOAD
 #include "upload.h"
 #endif
+#if SF_OBJECTS
+#include "objects.h"
+#endif
+#if SF_CONTACT
+#include "contact.h"
+#endif
 #include "loading.h"
+#ifndef SF_WARP
+#define SF_WARP 0
+#endif
+#if SF_WARP || defined(SF_HOST)
+#include "warp.h"
+#else
+#define sf_warp_pad NULL
+#endif
 
 static void interrupt(uint32_t vector)
 {
@@ -593,8 +602,6 @@ static const RtlGameExecutionApi execution = {
     .draw_ppu_frame = draw_frame,
 #if defined(SF_CONTACT_PROBE)
     .execution_checkpoint = contact_probe_checkpoint,
-#elif defined(SF_CONTACT_CHECK)
-    .execution_checkpoint = sf_ct_check_checkpoint,
 #else
     .execution_checkpoint = checkpoint,
 #endif
@@ -634,6 +641,7 @@ int main(int argc, char **argv)
         .title = "Star Fox DS", .module = &module,
         .boot = boot, .gsu = &board, .crop_top = 16,
         .spc_live_ports = true, .external_rom = "fat:/sf.sfc",
+        .pad = sf_warp_pad,
     };
     if (argc > 0 && SnesDs_ResolveLaunchPath(argv[0], path, sizeof path))
         game.launch_path = path;

@@ -64,7 +64,7 @@ GSU targets require separate checks.
 
 | CPU site | GSU entry | Observable contract |
 |---|---|---|
-| `$02:E225` | `$01:D68B` | Passes a word from `$1FC9` through `$70:0028` and reads the word back after completion |
+| `$02:E225` | `$01:D68B` | Passes a word from `$1FC9` through `$70:0028` and reads the word back after completion. Native with `GPU3D=1` ([wipe.h](../port/wipe.h)) |
 | `$02:E2B2` | `$01:B301` | Startup initializes shared arguments, then copies `$2000` bytes from `$70:1000` to `$7F:0000` in words after completion |
 | `$02:DA65`, `$02:F11F`, `$1F:DE78` | `$01:AC1D` | Three additional calls to the second wrapper, described below |
 
@@ -2618,8 +2618,11 @@ This configuration was tested with `snesrecomp-go` at `62ce4de` and
 `snesrecomp-nds` at `77ce916`. The compiler reports its evidence in
 `build/fit/targets.json`. The DS
 profile uses stream-fed pushed tables, record callbacks, command walking,
-direct width demand, sparse dispatch and packed flow. It
-leaves the broader non-stream table scan off. The build checks the
+direct width demand, sparse dispatch and packed flow. The broader
+non-stream table scan and the scan for stored addresses were off then. Both
+are on since 12-19 (`--experimental-pushed-tables` and
+`--experimental-stored-targets`, see
+[the second stage](#the-second-stage-and-busy-scenes)). The build checks the
 generated registry for 167 commands, 52 default callbacks and 557
 supplemental callbacks at M1/X0. These checks establish coverage of
 known entries. Unknown script lengths and unresolved indirect branches
@@ -2905,8 +2908,7 @@ shown. Sound was not listened to on hardware.
 Training still drops to about 56 in its slow stretches. The game's own
 65816 code takes 8.9 of the 17.6 ms per tick there (profile of ticks
 4400-5600, one build earlier), spread over some 40 routines, none above
-6.2% of its blocks. `$01:840A` and `$01:D68B` are still translated
-Super FX programs. No recording reaches a stop that is not round or the
+6.2% of its blocks. No recording reaches a stop that is not round or the
 debriefing, so the scaler was compared only with the original program.
 
 Paths not taken:
@@ -2914,7 +2916,114 @@ Paths not taken:
 - Keeping sound lists in the freed memory. One or two would fit, but
   reading the ROM was 12 ms of an 8.5 s upload when it was profiled.
 - Running the game's hottest routines as direct or promoted code instead of
-  compact records. Measured earlier as no gain: they are limited by memory.
+  compact records. An earlier measurement showed no gain. That was wrong as a
+  general rule: the [next section](#the-second-stage-and-busy-scenes) does it
+  for every busy block, and the packed runner went from 2.61 to 1.15 ms per
+  tick in the second stage.
+
+### The second stage and busy scenes
+
+On a DS the cartridge of the section above ran the first stage well, fell to
+the low 40s FPS in busy places near its end, and was slow from the start of
+the second stage, which then stopped with `exit(43947)`.
+
+**The stop.** `$03:FB8A` pushes `$FBAE` by hand, picks one of eight flight
+path commands and jumps through the table at `$FB9F`. Each command returns to
+`$03:FBAF`, which was not in the cartridge: no path of the first stage uses
+it. `DISCOVERY=1`, the default, now passes `--experimental-stored-targets`:
+the recompiler looks for a pushed return address up to 16 instructions before
+the jump. In this game it adds exactly that one address, so the bank files do
+not name it. The scan for tables of pushed returns is on as well
+(`--experimental-pushed-tables`). The objects those paths create name
+callbacks in banks `$08` to `$0A`. All 15 path scripts were walked for them,
+and the six that were missing are in the bank files. The Continue screen
+would have stopped the earlier cartridges as well.
+
+To look for more of these, [tour.sh](../tools/host/tour.sh) enters each of
+the 19 stages of the three routes through the map and flies it for 9,000
+ticks with a full shield. All 19 pass. That does not cover what only other
+play reaches. [warp.sh](../tools/warp.sh) copies a debug cartridge that
+starts at a chosen stage or at the Continue screen.
+
+**The last two Super FX programs of the picture** are native too: the model
+of the Continue screen (`$01:840A`, in [gpu3d.h](../port/gpu3d.h)) and the
+outlines of the scene wipe (`$01:D68B`, [wipe.h](../port/wipe.h)).
+
+**The slow scenes.** The number of models was not the reason: sending them
+took about 1.2 of 17.3 ms per tick. The time went into the game's own
+code.
+
+- **Busy blocks in the compact form.** All of the game was stored as packed
+  records. The blocks that run at least once per tick in any stage are now
+  ordinary C ([compact-hot-pcs.txt](../recomp/compact-hot-pcs.txt), written by
+  [hot.sh](../tools/host/hot.sh)).
+- **The object list.** Every update walks the live objects (about 17) five
+  times: the draw list, a pass after drawing, the nearest sound, ships that
+  fly by, and the contact table. All five are native
+  ([objects.h](../port/objects.h)). The draw list is the longest and takes a
+  due interrupt itself between two objects. The other four leave the pass to
+  the translated code when an interrupt is near.
+- **Contact checks.** The native version knew objects with one box only.
+  Larger objects have a list of boxes that turn with them, and the original
+  shifts each offset bit by bit. [contact.h](../port/contact.h) now does the
+  whole call, boxes and rotation included. At first it left one call in six
+  to the translated code because an interrupt or the end of a drawing was due,
+  and the slowest second of stage 1 stayed at 52 FPS. Now it does its work first and lets the time
+  pass afterwards, with each interrupt at its own moment.
+- **Sound replies.** A read while the ARM7 was still behind waited for it,
+  0.66 ms per tick on average in stage 2. The game now sees "not yet", as it
+  could on a console, and asks again in the next frame, once the ARM7 has
+  taken the command from its queue (`SNESDS_RELAXED_PORTS=1`).
+
+Timed stock interpreter, the same recorded input with a full shield. "Before"
+is the cartridge with only the stop fixed. Full speed is 60.1.
+
+| | Stage 2, ticks 5600-8600 | | Stage 1, ticks 9600-12600 | |
+| --- | ---: | ---: | ---: | ---: |
+| | Before | After | Before | After |
+| Average | 56.3 FPS | 59.7 FPS | 57.2 FPS | 60.1 FPS |
+| Slowest 60 ticks | 49.8 FPS | 54.6 FPS | 48.3 FPS | 58.7 FPS |
+| ARM9 work per tick (16.6 ms available) | 17.29 ms | 15.51 ms | 17.01 ms | 13.48 ms |
+
+A DS is slower than this emulator, so the spare time matters more than the
+average. Training, steering and firing, runs at 60.1 FPS over ticks 1160-8000.
+All 940 sound effects of that flight were sent, 906 in the tick they were
+asked for, and the longest wait was 4 ticks. Final free heap is 232,668
+bytes: 149,476 in the cartridge of the section above, 281,572 before the busy
+blocks became C.
+
+`sh tools/objects/check.sh` runs the native passes and the translated ones
+side by side in all 19 stages and compares memory, registers and flags. The
+last run compared 838,075 passes, 535,989 of them contact checks, without a
+difference, and left out 543 that an interrupt split. The contact checks may
+leave other values in A, X and Y, which the caller does not read. The time of
+a pass is a fit to the original's clocks. Neither the draw list nor the
+contact checks are compared when an interrupt falls inside them.
+
+The pictures of the second stage were compared as well: 2,391 launches drawn
+by the original Super FX program, 1,842 of them in the stage, and again by the
+native renderer. Every scene is complete and 1.7% of the pixels differ on
+average. One thing is missing: in two pictures at the start of the stage,
+while the cockpit moves past the eye, the original fills the lowest rows with
+one face and the native renderer leaves them black.
+
+Paths not taken:
+
+- Sound replies before the ARM7 has taken the command
+  (`SNESDS_EARLY_ECHO_MASK=0x08`). `$2143` qualifies: `$02:8EB9` is its only
+  read in the ROM, compares with the byte last sent (`$1F51`) and changes
+  nothing on a mismatch. `$2140` does not, because its routine sends the
+  command again. With `snesrecomp-nds` `392e2ba` the option costs time. A
+  matching reply waits for all queued sound work, since it could answer an
+  older command, and the slowest 60 ticks of stage 2 fall to 50.1 FPS. A
+  library version that proves which command a reply answers reached 57.4 FPS
+  and 13.63 ms per tick. It is not released.
+- One loop over the objects instead of five. The passes run at different
+  moments of an update and each uses what the one before wrote.
+- More blocks as C. At one run in two ticks (1,215 blocks instead of 769) the
+  work per tick stayed the same within 0.1 ms, for 14.6 KB of heap.
+- Fewer or simpler models. They were not what took the time.
+- The missing cockpit face. It shows for about a tenth of a second.
 
 ### Static callback coverage
 

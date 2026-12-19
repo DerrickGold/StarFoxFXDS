@@ -45,12 +45,14 @@
 #include "gpu3d.h"
 #include "text.h"
 #include "planet.h"
+#include "wipe.h"
 #include "picture.h"
 #pragma GCC pop_options
 #else
 #include "gpu3d.h"
 #include "text.h"
 #include "planet.h"
+#include "wipe.h"
 #include "picture.h"
 #endif
 #if SF_GPU3D_ORACLE
@@ -107,8 +109,9 @@ static struct {
     int8_t due;  /* a flip seen after a scanout, applied at the next call */
     uint16_t page;
     /* fin: a launch has finished. ready: the one the guest handed over at
-     * phase 6 ($18), which the next flip shows. */
+     * phase 6 ($18, $1E), which the next flip shows. */
     bool fin, ready;
+    bool one;  /* the active scene is the Continue screen's model */
     /* The STOP of the active program, bank 1, or 0 for a 3D scene. Its
      * picture is already drawn: message text or a picture of the map. */
     uint16_t stop;
@@ -116,9 +119,11 @@ static struct {
 
 static uint32_t sf_g3_model(const G3Scene *s)
 {
+    /* $01:840A does not clear pictures or walk the object list. */
+    const uint32_t fixed = sf_g3.one ? 1800u : 42270u;
     /* Fitted to every native launch of two host replays from power-on
      * (tools/gpu3d/README.md). */
-    return 42270u + 187u * s->vertices + 383u * s->faces + 627u * s->lines + s->area * 277u / 128u +
+    return fixed + 187u * s->vertices + 383u * s->faces + 627u * s->lines + s->area * 277u / 128u +
            51u * s->rows + 4975u * s->culled + 2900u * s->flown + (s->stars_ran ? 9796u : 0u) +
            s->extra;
 }
@@ -199,9 +204,12 @@ static void sf_g3_send(void)
     --sf_g3.pending;
 }
 
-/* A launch at $01:AC1D. The cartridge does not hold that program. */
+/* A launch at $01:AC1D, or at $01:840A for one model alone. The cartridge
+ * holds neither program. */
+enum { SF_G3_SCENE = 0x01ac1d, SF_G3_ONE = 0x01840a };
 static void sf_g3_launch(SrGsu *g)
 {
+    sf_g3.one = g->pc == SF_G3_ONE;
     ++sf_g3.ordinal;
     sf_g3.enabled = true;
     ++g_sf_gpu3d.launches;
@@ -219,7 +227,7 @@ static void sf_g3_launch(SrGsu *g)
 #if !defined(SF_HOST)
     const u32 start = SnesDs_Clock();
 #endif
-    const bool ok = gpu3d_render(g, g->ram, s);
+    const bool ok = sf_g3.one ? gpu3d_render_one(g, g->ram, s) : gpu3d_render(g, g->ram, s);
 #if !defined(SF_HOST)
     const u32 ticks = SnesDs_Clock() - start;
     g_sf_gpu3d.render_ticks += ticks;
@@ -249,16 +257,17 @@ static void sf_g3_launch(SrGsu *g)
     if (s->words > g_sf_gpu3d.peak_words) g_sf_gpu3d.peak_words = s->words;
 }
 
-/* The STOP at $01:AC95, with the state the program leaves there. */
+/* The STOP at $01:AC95 ($01:8454 for one model), with the state the program
+ * leaves there. */
 static void sf_g3_stop(SrGsu *g)
 {
     const G3Scene *s = &sf_g3_scenes[sf_g3.next];
-    gpu3d_commit(g, s);
+    if (!sf_g3.one) gpu3d_commit(g, s);
     if (s->clear_right) sf_pic_clear(g, 1);
     sf_g3.next ^= 1u;
     ++sf_g3.pending;  /* sent at its flip */
-    g->pc = 0x01ac96;
-    g->r[15] = 0xac97;
+    g->pc = sf_g3.one ? 0x018455 : 0x01ac96;
+    g->r[15] = (uint16_t)(g->pc + 1u);
     g->sfr = (uint16_t)((g->sfr & (SR_GSU_GO | SR_GSU_IRQ)) | SR_GSU_Z);
     g->por = 0;
     g->rambr = 0;
@@ -320,8 +329,11 @@ static unsigned sf_gsu_step(SrGsu *g, unsigned budget)
         return n;
     }
     if (budget && g->starting && (g->sfr & SR_GSU_GO) && (g->scmr & SR_GSU_RON) && !g->fault) {
-        if (g->pc == 0x01ac1d) {
+        if (g->pc == SF_G3_SCENE || g->pc == SF_G3_ONE) {
             sf_g3_launch(g);
+        } else if (g->pc == SF_WIPE_LAUNCH) {
+            sf_g3.remaining = sf_wipe_run(g);
+            sf_g3.stop = 0xd6e6;
         } else if (g->pc == SF_PIC_LEFT || g->pc == SF_PIC_RIGHT) {
             sf_g3.stop = g->pc == SF_PIC_LEFT ? 0xb0e0 : 0xb0f7;
             sf_g3.remaining = sf_pic_clear_run(g);
@@ -744,8 +756,8 @@ static void sf_g3_flip(int kind)
 /* Before (scanned false) and after (true) the scanout of each video tick.
  * The picture flip is the raster interrupt that swaps the picture pages
  * ($4A/$4C) and BG1's tile base, one tick after phase 6 ($18 on the
- * controls screen). The launch finished at phase 6 is the one it shows.
- * A swap during the scanout reaches the screen with the next tick's
+ * controls screen, $1E on the Continue screen). The launch finished at
+ * phase 6 is the one it shows. A swap during the scanout reaches the screen with the next tick's
  * frame, so the 3D swap is queued for that frame too. */
 static void sf_g3_frame(bool scanned)
 {
@@ -768,7 +780,7 @@ static void sf_g3_frame(bool scanned)
         if (scanned) sf_g3.due = (int8_t)kind;
         else sf_g3_flip(kind);
     }
-    if ((g_ram[0] == 6 || g_ram[0] == 0x18) && sf_g3.fin && !sf_g3.ready) {
+    if ((g_ram[0] == 6 || g_ram[0] == 0x18 || g_ram[0] == 0x1e) && sf_g3.fin && !sf_g3.ready) {
         /* The guest has the finished picture and flips it next, in a
          * raster interrupt of a later scanout. The next launch can finish
          * before that, while the phase still reads 6: keep the first. */

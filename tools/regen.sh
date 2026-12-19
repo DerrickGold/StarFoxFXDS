@@ -15,6 +15,7 @@ fi
 if [ "${DISCOVERY:-0}" = 1 ]; then
     mkdir -p build/fit
     set -- --experimental-callback-records --experimental-command-streams \
+        --experimental-pushed-tables --experimental-stored-targets \
         --experimental-direct-width-demand --experimental-sparse-dispatch \
         --indirect-target-report build/fit/targets.json -fpacked-flow "$@"
 fi

@@ -1,5 +1,5 @@
-/* Compare the native map pictures (port/planet.h) with the original Super
- * FX programs, translated, on the player's ROM:
+/* Compare the native map pictures (port/planet.h) and the outlines of the
+ * scene wipe (port/wipe.h) with the original Super FX programs, translated, on the player's ROM:
  *
  *   sh tools/gpu3d/planet.sh sf.sfc [LAUNCHES]
  *
@@ -11,6 +11,7 @@
 #include "gpu3d.h"
 #include "text.h"
 #include "planet.h"
+#include "wipe.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,11 +43,12 @@ int main(int argc, char **argv)
     if (!rom || fread(rom, 1, (size_t)(size & ~1023L), f) != (size_t)(size & ~1023L)) return 2;
     fclose(f);
     const unsigned total = argc > 2 ? (unsigned)atoi(argv[2]) : 20000;
-    static const struct { const char *name; uint32_t pc; uint32_t (*run)(SrGsu *); } kinds[3] = {
+    static const struct { const char *name; uint32_t pc; uint32_t (*run)(SrGsu *); } kinds[4] = {
         { "ball", SF_BALL_LAUNCH, sf_ball_run }, { "icon", SF_ICON_LAUNCH, sf_icon_run },
-        { "scale", SF_SCALE_LAUNCH, sf_scale_run } };
+        { "scale", SF_SCALE_LAUNCH, sf_scale_run },
+        { "wipe", SF_WIPE_LAUNCH, sf_wipe_run } };
     unsigned failed = 0;
-    for (unsigned k = 0; k < 3; ++k) {
+    for (unsigned k = 0; k < 4; ++k) {
         double sum = 0, off = 0, worst = 0;
         unsigned bad = 0;
         for (unsigned i = 0; i < total; ++i) {
@@ -63,6 +65,8 @@ int main(int argc, char **argv)
             const int sizes[3] = { radius + 17, between(1, 64), between(1, 190) };
             const int size = sizes[i % 3], middle = original[0x1f8];
             put(0xb6, 32); put(0xbc, middle + (size + 1) / 2 < 158 ? size : 2 * (157 - middle) - 1);
+            /* Any place in the bank is a list of random lines up to an $FF. */
+            if (k == 3) put(0x28, between(0x8000, 0xffff));
             memcpy(native, original, sizeof native);
             SrGsu a, b;
             if (!sr_gsu_init(&a, &g_sr_gsu_program, original, sizeof original, rom_byte, NULL)) return 2;
@@ -75,8 +79,8 @@ int main(int argc, char **argv)
             if (a.fault) { printf("%s: the original stopped with fault %d at %06x\n", kinds[k].name, a.fault, (unsigned)a.fault_pc); return 1; }
             const uint32_t n = kinds[k].run(&b);
             unsigned at = 0;
-            while (at < sizeof native && (scratch(at) || original[at] == native[at])) ++at;
-            if (at < sizeof native || a.colr != b.colr || a.por != b.por || a.rombr != b.rombr) {
+            while (at < sizeof native && ((k < 3 && scratch(at)) || original[at] == native[at])) ++at;
+            if (at < sizeof native || a.colr != b.colr || a.rambr != b.rambr || a.por != b.por || a.rombr != b.rombr) {
                 if (++bad <= 3) printf("%s launch %u: first difference at $%04x (%02x, native %02x), color %02x/%02x mode %x/%x bank %x/%x; kind %u size %u/%u at %d,%d\n",
                     kinds[k].name, i, at, at < sizeof native ? original[at] : 0, at < sizeof native ? native[at] : 0, a.colr, b.colr, a.por, b.por, a.rombr, b.rombr,
                     original[0x98], original[0x1f2], original[0xbc], original[0x1f8], original[0x1fa]);

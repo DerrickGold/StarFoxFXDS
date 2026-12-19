@@ -14,6 +14,11 @@ case "$CAMERA_PROBE:$mode:$POLYGONS" in
     0:*|1:debug:1) ;;
     *) echo "CAMERA_PROBE=1 requires make debug with POLYGONS=1." >&2; exit 2 ;;
 esac
+# GPU3D=1 leaves the whole polygon program out, and the hook with it.
+if [ "${GPU3D:-0}" = 1 ]; then
+    POLYGONS=0
+    if [ "$CAMERA_PROBE" = 1 ]; then echo "CAMERA_PROBE=1 requires GPU3D=0." >&2; exit 2; fi
+fi
 case "$POLYGONS" in 0|1) ;; *) echo "POLYGONS must be 0 or 1." >&2; exit 2 ;; esac
 # Diagnostic upper bounds for a GPU handoff. GPU_BOUND=1: the polygon hook
 # keeps its walker, instruction count and registers but writes no pixels.
@@ -57,7 +62,7 @@ if [ "${GPU3D:-0}" = 1 ] && [ "${GPU3D_PACE:-model}" = oracle ]; then
         exit 1
     }
 fi
-# Native object contact pairs (port/contact.h). The hooks go into a
+# Native object contact checks (port/contact.h). The hook goes into a
 # private copy of the bank cfgs, so CONTACT=0 generates the same code.
 # The native code charges the clock model, so it needs CLOCKS=1.
 case "${CONTACT:-0}:${CLOCKS:-0}" in
@@ -77,6 +82,12 @@ esac
 case "${PRESENT:-0}" in 0|1) ;; *) echo "Expected PRESENT=0 or 1." >&2; exit 2 ;; esac
 # Background tilt (snesrecomp-nds SNESDS_VIDEO_MODE2_TILT): DS only as well.
 case "${TILT:-0}" in 0|1) ;; *) echo "Expected TILT=0 or 1." >&2; exit 2 ;; esac
+# Native passes over the list of live objects (port/objects.h). Like CONTACT:
+# hooks in a private copy of the bank cfgs, time charged to the clock model.
+case "${OBJECTS:-0}:${CLOCKS:-0}" in
+    0:*|1:1) ;;
+    *) echo "Expected OBJECTS=0, or OBJECTS=1 with CLOCKS=1." >&2; exit 2 ;;
+esac
 case "${DISCOVERY:-0}" in
     0|1) ;;
     *) echo "Expected DISCOVERY=0 or 1." >&2; exit 2 ;;
@@ -96,9 +107,10 @@ tmp=$(mktemp -d "$PWD/build/.nds-tmp/work.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM HUP
 unset SF_CFG_DIR
-if [ "${DISCOVERY:-0}" = 1 ] || [ "${CONTACT:-0}" = 1 ] || [ "${UPLOAD:-0}" = 1 ]; then
+if [ "${DISCOVERY:-0}" = 1 ] || [ "${CONTACT:-0}" = 1 ] || [ "${UPLOAD:-0}" = 1 ] ||
+   [ "${OBJECTS:-0}" = 1 ]; then
     mkdir "$tmp/cfg"
-    cp recomp/bank*.cfg recomp/compact-code.json "$tmp/cfg/"
+    cp recomp/bank*.cfg recomp/compact-code.json recomp/compact-hot-pcs.txt "$tmp/cfg/"
     export SF_CFG_DIR="$tmp/cfg"
 fi
 if [ "${DISCOVERY:-0}" = 1 ]; then
@@ -117,11 +129,9 @@ if [ "${DISCOVERY:-0}" = 1 ]; then
     done
 fi
 if [ "${CONTACT:-0}" = 1 ]; then
-    printf '%s\n' '' '# CONTACT=1: native object contact pairs (port/contact.h).' \
+    printf '%s\n' '' '# CONTACT=1: native object contact checks (port/contact.h).' \
         'func ContactEntry 4FAD entry_mx:1,0' \
         'hle_func_if 4FAD SfContactEntry SfContactEntryReady source entry=standalone' \
-        'func ContactPairs 52C4 entry_mx:0,0' \
-        'hle_func_if 52C4 SfContactPairs SfContactPairsReady source entry=standalone' \
         >>"$tmp/cfg/bank7e.cfg"
 fi
 if [ "${UPLOAD:-0}" = 1 ]; then
@@ -129,6 +139,27 @@ if [ "${UPLOAD:-0}" = 1 ]; then
         'func SpcUpload B109 entry_mx:0,0' \
         'hle_func_if B109 SfSpcUpload SfSpcUploadReady source entry=standalone' \
         >>"$tmp/cfg/bank03.cfg"
+fi
+if [ "${OBJECTS:-0}" = 1 ]; then
+    printf '%s\n' '' '# OBJECTS=1: native passes over the live objects (port/objects.h).' \
+        'func ObjectDraw F58F entry_mx:1,0' \
+        'hle_func_if F58F SfObDraw SfObDrawReady source entry=standalone' \
+        'func ObjectAfter F4FF entry_mx:1,0' \
+        'hle_func_if F4FF SfObAfter SfObAfterReady source entry=standalone' \
+        >>"$tmp/cfg/bank02.cfg"
+    printf '%s\n' '' '# OBJECTS=1: native passes over the live objects (port/objects.h).' \
+        'func ObjectSound B3D2 entry_mx:1,0' \
+        'hle_func_if B3D2 SfObSound SfObSoundReady source entry=standalone' \
+        'func ObjectSoundTarget B449 entry_mx:0,0' \
+        'func ObjectSoundOwn B4CD entry_mx:0,0' \
+        'func ObjectFlyby B350 entry_mx:1,0' \
+        'hle_func_if B350 SfObFlyby SfObFlybyReady source entry=standalone' \
+        'func ObjectFlybyStart B39B entry_mx:0,0' \
+        >>"$tmp/cfg/bank03.cfg"
+    printf '%s\n' '' '# OBJECTS=1: native passes over the live objects (port/objects.h).' \
+        'func ObjectTable C03D entry_mx:1,0' \
+        'hle_func_if C03D SfObTable SfObTableReady source entry=standalone' \
+        >>"$tmp/cfg/bank1f.cfg"
 fi
 log="$PWD/build/build.log"
 : >"$log"
@@ -141,7 +172,7 @@ run() {
     }
 }
 
-stage "CLOCKS=$CLOCKS COARSE=$COARSE GPU3D=$GPU3D PRESENT=$PRESENT TILT=${TILT:-0} CONTACT=$CONTACT UPLOAD=$UPLOAD DISCOVERY=$DISCOVERY"
+stage "CLOCKS=$CLOCKS COARSE=$COARSE GPU3D=$GPU3D PRESENT=$PRESENT TILT=${TILT:-0} CONTACT=$CONTACT UPLOAD=$UPLOAD OBJECTS=${OBJECTS:-0} DISCOVERY=$DISCOVERY"
 stage "Translating Super FX code"
 run go -C snesrecomp-go build -o "$PWD/build/tools/v2regen" ./cmd/v2regen
 set --
@@ -151,9 +182,10 @@ if [ "$POLYGONS" = 1 ]; then set -- --hook 01:a681; fi
 if [ "$CAMERA_PROBE" = 1 ]; then
     set -- "$@" --hook 01:8a4b --hook 01:8d7e --hook 01:8de4
 fi
-# GPU3D=1 draws the shapes ($01:AC1D, port/gpu3d.h) and the map's planets
-# and pictures ($01:B807, $01:CBF6 and $01:CC59, port/planet.h) natively,
-# and clears the picture ($01:B0CB and $01:B0E2, port/picture.h).
+# GPU3D=1 draws the shapes ($01:AC1D and $01:840A, port/gpu3d.h), the map's
+# planets and pictures ($01:B807, $01:CBF6 and $01:CC59, port/planet.h) and
+# the outlines of the scene wipe ($01:D68B, port/wipe.h) natively, and
+# clears the picture ($01:B0CB and $01:B0E2, port/picture.h).
 # Translate every other launch of the Super FX.
 if [ "${GPU3D:-0}" = 1 ]; then
     run build/tools/v2regen gsu --rom "$ROM" --out /dev/null --report "$tmp/launches.json"
@@ -161,11 +193,11 @@ if [ "${GPU3D:-0}" = 1 ]; then
     left=0
     for entry in $entries; do
         case $entry in
-            109597|110795|110818|112647|117750|117849) left=$((left + 1)) ;;
+            99338|109597|110795|110818|112647|117750|117849|120459) left=$((left + 1)) ;;
             *) set -- "$@" --entry "$(printf '%02x:%04x' $((entry / 65536)) $((entry % 65536)))" ;;
         esac
     done
-    if [ $left != 6 ]; then echo "The Super FX launches that the port replaces were not all found in $ROM." >&2; exit 1; fi
+    if [ $left != 8 ]; then echo "The Super FX launches that the port replaces were not all found in $ROM." >&2; exit 1; fi
 fi
 case "${GSU_CLUSTERS:-0}" in
     0) ;;
@@ -262,6 +294,9 @@ EOF
         echo "#define SNESRECOMP_DIAG_SKIP_GSU_VRAM_DMA 1" >>"$gen/sf_draw.h"
     fi
     echo "#define SF_UPLOAD ${UPLOAD:-0}" >>"$gen/sf_draw.h"
+    if [ "${OBJECTS:-0}" = 1 ]; then
+        echo "#define SF_OBJECTS 1" >>"$gen/sf_draw.h"
+    fi
     # Replace the generated set atomically at the file level and remove stale
     # translation units. Make's dependency files track generated headers.
     mkdir -p build/gen
@@ -286,6 +321,11 @@ if [ "${GPU3D:-0}" = 1 ] && [ "${GPU3D_TEXTURES:-1}" = 1 ]; then export SNESDS_C
 # The game sends one sound effect at a time and asks once per tick ($02:8E8E)
 # whether the sound driver has taken it. Answer from the ARM7's last reply
 # instead of waiting 5.8 ms for a new one (snesrecomp-nds PORTING.md).
+# SNESDS_EARLY_ECHO_MASK=0x08 would be allowed as well: $02:8EB9, the only
+# read of $2143 in the ROM, compares with the byte last sent ($1F51) and
+# changes nothing on a mismatch. It is off because snesrecomp-nds 392e2ba
+# then waits for all queued sound work before each matching reply, and the
+# slowest second of stage 2 falls from 54.6 to 50.1 FPS.
 export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_RELAXED_PORTS=1"
 if [ "${AUDIO_STATS:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_ARM7_PCM_STATS=1"; fi
 stage "Compiling the stock ARM9 core and ARM7 audio"
@@ -305,6 +345,8 @@ if [ "$CLOCKS" = 1 ]; then
         export SNESDS_PORT_DEFS="${SNESDS_PORT_DEFS:-} -DSF_CLOCK_ITCM=1"
     fi
 fi
+# Stage warp for test cartridges (port/warp.h, tools/warp.sh). Off until patched.
+if [ "$mode" = debug ]; then export SNESDS_PORT_DEFS="${SNESDS_PORT_DEFS:-} -DSF_WARP=1"; fi
 stage "Linking the 4 MiB ARM9 image"
 . "$SNESDS_ROOT/tools/fit_arm9.sh"
 snesds_fit_arm9 build_core

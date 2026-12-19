@@ -294,7 +294,8 @@ script still reports a failed full reference comparison as described above.
 | `SF_GPU3D_RECORD=f.rec SF_GPU3D_EVERY=1 SF_GPU3D_NATIVE=1 ...` | Records launches: board RAM, the Super FX picture and the instruction count. Player ROM data: never commit a recording. |
 | `sh tools/gpu3d/bench.sh sf.sfc f.rec... >scenes.csv` | Renders recorded launches again and compares the pictures, in seconds. One line per launch with the duration model's features. |
 | `sh tools/gpu3d/models.sh sf.sfc` | Renders every model of the ROM in many states; fails if one is incomplete. |
-| `sh tools/gpu3d/planet.sh sf.sfc [LAUNCHES]` | Runs random launches of `$01:B807`, `$01:CBF6` and `$01:CC59` natively and in the original programs, which it translates from the ROM itself, and compares board RAM and the registers left behind. |
+| `sh tools/gpu3d/one.sh sf.sfc [VIEWS]` | Draws every model of the Continue screen (`$01:840A`) at random angles and distances natively and with the original program, and fails if a model is left out. Edge pixels differ and are only counted. |
+| `sh tools/gpu3d/planet.sh sf.sfc [LAUNCHES]` | Runs random launches of `$01:B807`, `$01:CBF6`, `$01:CC59` and the scene wipe `$01:D68B` natively and in the original programs, which it translates from the ROM itself, and compares board RAM and the registers left behind. |
 | `python3 tools/gpu3d/gsudis.py ROM BANK:ADDR [count]` | Super FX disassembler for reading the renderer's paths. |
 
 `make debug GPU3D=1 AUDIO_STATS=1` (measurement only) adds snesrecomp-nds's

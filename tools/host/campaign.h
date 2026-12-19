@@ -99,6 +99,16 @@ static uint32_t campaign_keys(const Ppu *p) {
             level_tick = (unsigned)tick;
             fprintf(stderr, "Route level 1 at host tick %d\n", (int)tick);
         }
+        /* Later stages: the map and the zoom wait for Start (port/warp.h). */
+        static unsigned waiting;
+        waiting = level_tick && mode == 3 ? waiting + 1 : 0;
+        if (waiting && waiting % 120 >= 111) keys |= CAMPAIGN_START;
+        static unsigned stage;
+        if (level_tick && mode == 2 && g_ram[0x16d6] != stage) {
+            stage = g_ram[0x16d6];
+            fprintf(stderr, "Route stage %u at host tick %d\n", stage + 1, (int)tick);
+            level_tick = (unsigned)tick;
+        }
         /* SF_CAMPAIGN_PLAY=steer (default), fire, both, all or none. */
         static int fire = -1, steer, all;
         if (fire < 0) {
@@ -108,7 +118,7 @@ static uint32_t campaign_keys(const Ppu *p) {
             fire = all || !strcmp(play, "fire") || !strcmp(play, "both");
             steer = all || !strcmp(play, "steer") || !strcmp(play, "both");
         }
-        if (level_tick && (unsigned)tick >= level_tick + 200) {
+        if (level_tick && mode != 3 && (unsigned)tick >= level_tick + 200) {
             const unsigned t = (unsigned)tick - level_tick - 200;
             if (fire && t % 12 < 6) keys |= CAMPAIGN_FIRE;
             if (steer && t >= 200) {
