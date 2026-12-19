@@ -2677,6 +2677,53 @@ intervals matched the original. The same GPU3D host replay before these
 changes produced a byte-identical Corneria log. No matching pre-change
 DS timing is available to attribute a speed difference to this work.
 
+### Background height while rolling
+
+On a physical DS the mountains and ground jumped away from the 3D scene for
+a moment and came back. The cause was not timing. In flight BG3 holds a
+vertical offset for every 8 pixel column of BG2. Level flight writes 32 equal
+offsets. A roll tilts the horizon by stepping them, up to about 31 lines from
+one side to the other. The DS renderer only followed equal offsets and
+otherwise used BG2's ordinary scroll, which stays at 232 in this game. So the
+background snapped to a fixed height whenever the ship banked.
+
+`video_mode2.h` now shows a smooth tilt level at the middle column's offset.
+Background height error against the original renderer, Training with scripted
+input, 167 pictures between ticks 1490 and 2238, in lines:
+
+| Strip | Before: median / mean | After: median / mean |
+| --- | ---: | ---: |
+| Left | 11 / 13.6 | 6 / 6.8 |
+| Middle | 15 / 13.2 | 1 / 4.6 |
+| Right | 11 / 12.9 | 6 / 6.5 |
+
+The means include pictures where the match failed because the ship covered the
+strip, the picture was between two updates, or the original flashed (below).
+The sides remain off by up to half the tilt because the DS shows the horizon
+level. A real tilt needs BG2 on the DS's affine background with 8 bpp tiles
+and its own map. That has not been tried.
+
+In the same flight the original tints the whole screen cyan. The tint was
+already strong at tick 1740 and still fading at 1824. The DS does not show
+it: uniform fixed-colour adds are only mapped for Mode 1. Not fixed here.
+
+### Idle audio and the shared bus
+
+The ARM7 used to check the audio queue in main RAM every few microseconds
+while idle, about half of its time here. On a physical DS the timing probe's
+version of that wait slowed uncached ARM9 work by up to 19%. The idle loop
+now watches the IPC register and looks at main RAM once per 1,024 rounds.
+
+The timed interpreter has no bus contention, so it can only show that nothing
+else changed: Training ticks 1160-2030 ran at 51.2 FPS before and 51.0 after,
+and the 9,950-tick scripted flight and the boot test passed. The gain in the
+game has not been measured on hardware.
+
+Still in main RAM for audio: the event queue (64 KiB), echo buffers (32 KiB),
+the pitch table (32 KiB) and about 4.4 KB of ARM7 code. ARM7's own 96 KiB is
+full except for its stacks. Moving the code into VRAM bank C would take about
+4 KiB from a sample cache that has been measured 99% full. Not tried.
+
 ### Static callback coverage
 
 Shooting in Corneria used to stop the game with `SF error 1`. The trap
