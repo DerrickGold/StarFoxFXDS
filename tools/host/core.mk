@@ -21,6 +21,8 @@ FLAGS := -std=gnu11 -O0 -g1 -fno-strict-aliasing -MMD -MP -DSF_HOST=1 \
 .PHONY: all runtime
 all: $(OUT)/probe
 runtime: $(RUNTIME)
+$(OUT)/deferred: $(RUNTIME) $(OUT)/tools/host/deferred.o $(OUT)/tools/host/main.o $(GSU) $(GUEST)
+	@$(CXX) $^ -lz -o $@
 $(OUT)/probe: $(RUNTIME) $(PORT) $(GSU) $(GUEST)
 	@$(CXX) $^ -lz -o $@
 $(OUT)/src/%.o: $(RT)/src/%.c tools/host/core.mk
@@ -38,4 +40,4 @@ $(OUT)/src/snes/gsu.o $(OUT)/src/core/common_cpu_infra.o $(OUT)/src/runner/runne
 $(GUEST): FLAGS += -include build/gen/sf_timing.h
 $(GUEST): build/gen/sf_timing.h
 
--include $(RUNTIME:.o=.d) $(PORT:.o=.d) $(GSU:.o=.d) $(GUEST:.o=.d)
+-include $(OUT)/tools/host/deferred.d $(RUNTIME:.o=.d) $(PORT:.o=.d) $(GSU:.o=.d) $(GUEST:.o=.d)

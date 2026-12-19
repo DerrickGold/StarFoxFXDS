@@ -139,6 +139,14 @@ static void interrupt_block(const CpuState *cpu, uint32_t pc) {
     retire_block(pc);
     begin_block(cpu, pc);
     if (pc == 0x03bd97) wait_for_line();
+#if SF_COARSE && SR_CLOCK_INLINE_ENABLED
+    /* No event can take the processor from a handler, so its time is only
+     * counted: arm without a deadline. interrupt() settles at the end. */
+    if (!(g_sr_runner_event_mask & SR_EVENT_MASK_EXECUTION_BLOCK)) {
+        coarse.counter = pending.charge ? &timing.concurrent : &timing.cpu;
+        coarse.start = coarse.left = INT32_MAX;
+    }
+#endif
 }
 
 static PendingBlock enter_handler(void) {
@@ -150,21 +158,63 @@ static PendingBlock enter_handler(void) {
     return saved;
 }
 
+static void account_grant(unsigned pace, unsigned n, bool polling, bool synchronous, unsigned until) {
+#if SF_HOST && defined(SF_GRANT_PROFILE)
+    extern void sf_profile_grant(bool, bool, unsigned);
+    sf_profile_grant(polling, synchronous, n);
+#else
+    (void)synchronous;
+#endif
+    const bool done = !(gsu.sfr & SR_GSU_GO);
+    sr_gsu_retire_run(&timing, pace, n, done, polling, until);
+    if (done) ++g_sf.done;
+}
+
+/* Lines earned by a native job belong to the old clock and calendar.
+ * A STOP here completes the job before the interrupted poll gets a turn. */
+static void settle_drawing(void) {
+#if SF_GPU3D
+    if (!sf_g3.active || !timing.running || !(gsu.sfr & SR_GSU_GO)) return;
+    const unsigned pace = timing.defer_for ? timing.defer_pace : current_pace();
+    const unsigned credit = sr_gsu_credit(&timing, pace);
+    if (!credit) return;
+    const unsigned until = sr_gsu_overlap_end(&timing);
+    const unsigned n = sf_gsu_step(&gsu, credit);
+    if (n) account_grant(pace, n, false, false,
+                         until < SR_GSU_PERIOD ? until : SR_GSU_PERIOD - 1u);
+#endif
+}
+
 static void end_period(unsigned line) {
     retire_block(0);
     deadline.limit = 0;
+    settle_drawing();
     sr_gsu_next_period(&timing, g_snes->vIrqEnabled);
     raster_line = line;
     calendar_due = true;
 }
 
+/* Sample the HDMA estimate every eighth display frame in stable mode.
+ * A moved raster interrupt also needs a new calendar at the new origin. */
+static bool calendar_sample = true;
+static void begin_scanout(void) {
+#if SNESRECOMP_HDMA_STABLE_SPANS
+    static unsigned frames;
+    calendar_sample = !(frames++ & 7u);
+#endif
+    sr_hdma_clocks_hold(!calendar_sample);
+}
+
 static void finish_scanout(void) {
+    static unsigned line = UINT32_MAX;
     coarse_settle();
-    if (calendar_due) {
+    if (calendar_due && (calendar_sample || line != raster_line)) {
         deadline.limit = 0;
-        sr_gsu_calendar(&timing, raster_line, sr_hdma_line_clocks(), 225);
-        calendar_due = false;
+        settle_drawing();
+        line = raster_line;
+        sr_gsu_calendar(&timing, line, sr_hdma_line_clocks(), 225);
     }
+    calendar_due = false;
 }
 
 /* The grant, suspension and completion path needs far more scratch
@@ -175,25 +225,30 @@ __attribute__((noinline))
 #endif
 static void run_grant(unsigned pace, bool polling, bool synchronous, bool irq_allowed) {
     deadline.limit = 0;
+#if SF_GPU3D
+    if (polling || (timing.defer_for && timing.defer_pace != pace)) {
+        settle_drawing();
+        if (!(gsu.sfr & SR_GSU_GO)) return;
+    }
+#endif
     sr_gsu_begin_run(&timing);
     unsigned until = sr_gsu_overlap_end(&timing);
     if (irq_allowed && !synchronous &&
         (timing.charged >= timing.ceiling * pace ||
          (!polling && until >= SR_GSU_PERIOD))) {
         cpu_yield_execution(suspend, NULL);
-        until = timing.start;
+        if (!(gsu.sfr & SR_GSU_GO)) return;
+        pace = current_pace();
+        until = sr_gsu_overlap_end(&timing);
     }
     unsigned budget = sr_gsu_line_budget(&timing, pace, until, polling ? 16384u : 0u);
     unsigned n = budget ? sf_gsu_step(&gsu, budget) : 0;
-    bool done = !(gsu.sfr & SR_GSU_GO);
-#if SF_HOST && defined(SF_GRANT_PROFILE)
-    /* The same budget can be issued by a poll or a line grant. */
-    extern void sf_profile_grant(bool, bool, unsigned);
-    sf_profile_grant(polling, synchronous, n);
+    account_grant(pace, n, polling, synchronous, until);
+#if SF_GPU3D
+    /* A native drawing only counts down its time. Grant the rest at its end. */
+    if (!polling && sf_g3.active) sr_gsu_defer(&timing, pace, sf_g3.remaining);
 #endif
-    sr_gsu_retire_run(&timing, pace, n, done, polling, until);
     if (polling && !n) fail(10);
-    if (done) ++g_sf.done;
 }
 
 /* The pre-existing guest poll sites distinguish a synchronous launch

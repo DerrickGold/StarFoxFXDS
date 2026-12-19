@@ -196,21 +196,30 @@ static void interrupt(uint32_t vector)
     SF_CONTACT_PROBE_IRQ(vector, false);
 }
 
-/* Fast negative check for idle blocks. A collision can only cause an
- * extra visit. The exact 24-bit cases below still decide what to do.
- * Keep the site list in one place for the filter and dispatch. */
+/* Fast negative check for idle blocks: the middle byte of the site that
+ * has this low byte, or zero. The hot path only tests for zero. The next
+ * step, wait_site(), also compares the middle byte. A collision in both can
+ * only cause an extra visit. The exact 24-bit cases below still decide what
+ * to do. Keep the site list in one place for the filter and dispatch. */
 enum { kSyncWait = 0x7e4efd, kDeferredWait = 0x7e4f3a, kLineWait = 0x03bd97 };
 #define SF_IPL_SITES(X) X(0x03b15e) X(0x03b226)
 #define SF_SYNC_SITES(X) X(0x1ff524) X(0x1ff532)
 #define SF_DELAY_SITES(X) X(SF_DELAY_LOOP)
 #define SF_CLEAR_SITES(X) X(SF_CLEAR_LOOP) X(SF_CLEAR_BYTES_LOOP)
-#define MARK_SITE(addr) [(addr) & 255] = 1,
-static const uint8_t scheduled[256] SNESRECOMP_HOT_DATA = {
-    MARK_SITE(kSyncWait) MARK_SITE(kDeferredWait) MARK_SITE(kLineWait)
-    SF_IPL_SITES(MARK_SITE)
-    SF_SYNC_SITES(MARK_SITE) SF_DELAY_SITES(MARK_SITE) SF_CLEAR_SITES(MARK_SITE)
-};
+#define SF_ALL_SITES(X) X(kSyncWait) X(kDeferredWait) X(kLineWait) \
+    SF_IPL_SITES(X) SF_SYNC_SITES(X) SF_DELAY_SITES(X) SF_CLEAR_SITES(X)
+#define MARK_SITE(addr) [(addr) & 255] = (addr) >> 8 & 255,
+static const uint8_t scheduled[256] SNESRECOMP_HOT_DATA = { SF_ALL_SITES(MARK_SITE) };
 #undef MARK_SITE
+/* Two sites with one low byte, or a middle byte of zero, do not compile. */
+#define CHECK_SITE(addr) case (addr) & 255: (void)sizeof(char[(addr) >> 8 & 255 ? 1 : -1]);
+static inline __attribute__((unused)) void check_sites(void) { switch (0) { default: SF_ALL_SITES(CHECK_SITE) } }
+#undef CHECK_SITE
+static inline bool wait_site(uint32_t pc)
+{
+    const unsigned middle = scheduled[pc & 255u];
+    return middle && middle == (pc >> 8 & 255u);
+}
 
 /* $03:BD97, the loop of WaitV: read the beam until its line (low byte) is
  * the one in $16DB. The map, the briefing and every fade wait here, often
@@ -342,14 +351,15 @@ __attribute__((always_inline))
 static inline bool try_checkpoint(const CpuState *cpu, uint32_t token)
 {
     const uint32_t pc = token & 0xffffffu;
+    if (wait_site(pc)) return false;
+    const unsigned device = gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ);
 #if SF_COARSE
-    /* A block with a constant cost and no exact bit: charge the pending
-     * block's constant against the budget coarse_arm() left before the
-     * deadline. The Super FX state can change only in an exact block. */
-    if ((token >> 24) - 1u < 127u && !scheduled[pc & 255u] &&
-        (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) == pending.charge) {
+    /* The short path with a low byte that it left to this one: charge the
+     * pending block's constant against the rest of the budget. */
+    if (pending.charge == device && (token & 0x7f000000u) &&
+        (!device || current_pace() == deadline.pace)) {
         const uint32_t clocks = sr_clock_coarse_clocks(pending.token);
-        if (clocks && clocks <= coarse.left) {
+        if (clocks - 1u < coarse.left) {
             coarse.left -= clocks;
             pending.token = token;  /* current_block() reads the PC here */
             return true;
@@ -357,13 +367,18 @@ static inline bool try_checkpoint(const CpuState *cpu, uint32_t token)
     }
     coarse_settle();
 #endif
-    if (inside_irq || g_fail || gsu.fault || scheduled[pc & 255u] ||
-        (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) != pending.charge)
-        return false;
+    if (inside_irq || g_fail || gsu.fault) return false;
+    uint8_t charge = pending.charge;
+#if SF_COARSE
+    /* A native routine charged its own time and left no block behind. */
+    if (charge == EMPTY_BLOCK && !(device & SR_GSU_IRQ)) charge = (uint8_t)device;
+#endif
+    if (charge != device) return false;
     uint32_t clocks;
 #if SF_COARSE
+    if (pending.charge == EMPTY_BLOCK) clocks = 0;
     /* Most pending blocks carry their constant: skip the call. */
-    if (pending.token >> 24) clocks = sr_clock_coarse_clocks(pending.token);
+    else if (pending.token >> 24) clocks = sr_clock_coarse_clocks(pending.token);
     else if (!estimate_pending(&pending, pc, &clocks))
         return false;
 #else
@@ -373,12 +388,12 @@ static inline bool try_checkpoint(const CpuState *cpu, uint32_t token)
         !estimate_pending(&pending, pc, &clocks))
         return false;
 #endif
-    if (!sr_gsu_try_deadline(&timing, &deadline, clocks, pending.charge ? current_pace() : 0u))
+    if (!sr_gsu_try_deadline(&timing, &deadline, clocks, charge ? current_pace() : 0u))
         return false;
     g_sf.pc = pc;
     /* This path never interrupts or yields. checkpoint() or poll() sets
      * resume_pc before any IRQ or switch back to the host. */
-    pending = capture_block(cpu, token, pending.charge);
+    pending = capture_block(cpu, token, charge);
 #if SF_COARSE
     /* coarse_arm() for the state just checked: the same guards held, and
      * the charge left the counter before the deadline. */
@@ -392,11 +407,20 @@ static inline bool try_checkpoint(const CpuState *cpu, uint32_t token)
 }
 
 #if SF_COARSE
-/* Every way out of the armed state settles the budget: suspend(), the
- * interrupt handlers (enter_handler), DMA, grants and polls. */
-SR_DEFINE_COARSE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint, pending.token, coarse.left, scheduled,
-    (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) == pending.charge,
-    *coarse.counter += coarse.start - coarse.left; coarse.start = coarse.left)
+/* Every way out of the armed state settles the budget, and so does every
+ * reader of the clock: suspend(), the interrupt handlers (enter_handler),
+ * DMA, grants, polls and the native routines. So a flagged block needs no
+ * settling before it, only the test for a device change after it. */
+#if defined(SF_CONTACT_PROBE)
+/* The probe owns the execution callback and must see every block. */
+#define SF_CLOCK_CHECKPOINT SR_DEFINE_COARSE_CLOCK_CHECKPOINT
+#else
+#define SF_CLOCK_CHECKPOINT SR_DEFINE_OWNED_COARSE_CLOCK_CHECKPOINT
+#endif
+SF_CLOCK_CHECKPOINT(checkpoint, try_checkpoint, pending.token, coarse.left, scheduled,
+    (gsu.sfr & (SR_GSU_GO | SR_GSU_IRQ)) == pending.charge &&
+    (!pending.charge || inside_irq || current_pace() == deadline.pace), (void)0)
+#undef SF_CLOCK_CHECKPOINT
 #else
 SR_DEFINE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint)
 #endif
@@ -453,7 +477,7 @@ static unsigned reserve_loop(const CpuState *cpu, const uint32 *heads,
         return 0;
     const unsigned pace = pending.charge ? current_pace() : 0u;
     for (unsigned i = 0; i < length; ++i)
-        if (scheduled[heads[i] & 255u]) return 0;
+        if (wait_site(heads[i])) return 0;
 
     uint32_t incoming;
     if (!estimate_pending(&pending, heads[0], &incoming)) return 0;
@@ -543,6 +567,9 @@ static void draw_frame(void)
         .irq_callback = raster,
     };
     SrPpuScanoutResult result = { .struct_size = SR_PPU_SCANOUT_RESULT_V2_SIZE };
+#if SF_CLOCKS
+    begin_scanout();
+#endif
     if (api->run_ppu_scanout(runner, &request, &result) != SR_RESULT_OK) fail(8);
 #if SF_CLOCKS
     finish_scanout();

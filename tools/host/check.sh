@@ -24,6 +24,10 @@ if grep -q '^#define SF_CLOCKS 1$' build/gen/sf_timing.h; then ticks=2400; fi
 gpu3d=0
 if grep -q '^#define SF_GPU3D 1$' build/gen/sf_draw.h 2>/dev/null; then gpu3d=1; fi
 run 0 "$ticks" intro
+if [ "$gpu3d" = 1 ] && grep -q '^#define SF_CLOCKS 1$' build/gen/sf_timing.h; then
+    make -j"${JOBS:-6}" -f tools/host/core.mk build/host/deferred
+    build/host/deferred
+fi
 # Independently sampled by tools/cadence at reference ticks 197, 292,
 # 400, 1250, 2076 and 2200. Require ordered milestones on the same run.
 awk -v gpu3d="$gpu3d" '

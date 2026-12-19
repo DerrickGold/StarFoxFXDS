@@ -102,6 +102,19 @@ off the dependent loop, contact, object, upload and coarse timing defaults.
 `CLOCK_WINDOWS=1` selects [resumable loops](tools/cadence/README.md#resumable-cpu-loops)
 and disables coarse timing unless explicitly overridden.
 
+With `COARSE=1`, the normal game adapter owns its clock budget and settles
+it at interrupts, DMA and handoffs to the host. The contact probe retains
+the runtime's callback checks. With `GPU3D=1` and `CLOCKS=1`, native
+drawings can wait until their expected completion line for the next grant.
+Before a poll, rate change or frame boundary, the scheduler credits the
+lines already earned. `sh tools/host/check.sh` tests both Super FX rates
+and verifies that an early poll cannot lose work or complete a job twice.
+
+`HDMA_STABLE=1` samples the HDMA timing estimate every eighth display
+frame. A change of raster origin also rebuilds the line calendar. Transfers
+still run on every scheduled line. Use `HDMA_STABLE=0` to recalculate the
+estimate every frame.
+
 For a controlled comparison, use `make clean && make debug PERFORMANCE=0`
 to restore the previous defaults. That schedule has a known Corneria video
 memory mismatch. Individual overrides still work, for example
