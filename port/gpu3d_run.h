@@ -47,6 +47,9 @@
 #include "planet.h"
 #include "wipe.h"
 #include "picture.h"
+#if SF_GLIDE
+#include "glide.h"
+#endif
 #pragma GCC pop_options
 #else
 #include "gpu3d.h"
@@ -63,6 +66,9 @@
 extern Snes *g_snes;
 #if !defined(SF_HOST)
 #include <nds.h>
+#if SF_GLIDE
+#include <stdio.h>
+#endif
 extern u32 SnesDs_Clock(void);
 void SnesDs_VideoHwSet3dLayer(int bg1_half);
 void SnesDs_VideoHwQueue3dSwap(uint32_t flush_mode);
@@ -70,6 +76,10 @@ void SnesDs_VideoHwIssue3dSwap(void);
 bool SnesDs_VideoHwWrite3dMemory(int target, uint32_t offset, const void *src, uint32_t bytes);
 void *SnesDs_VideoHwStage3dUpload(int target, uint32_t offset, uint32_t bytes);
 void SnesDs_VideoHwCommit3dUploads(void);
+#if SF_GLIDE
+void SnesDs_VideoHwSet3dRefresh(void (*hook)(bool scene));
+void SnesDs_VideoHwGlide(int part);
+#endif
 #if SF_PRESENT
 /* PRESENT=1: the library publishes a frame only when SNES state changes.
  * The 3D scene is the game's own drawing, so ask for its frames. */
@@ -96,12 +106,31 @@ volatile struct {
     uint32_t texts;  /* message text programs run natively */
     uint32_t pictures;  /* planets and pictures of the map (planet.h) */
     uint32_t picture_ticks, peak_picture_ticks;
+    uint32_t held;  /* instructions waited for the picture limit */
 } g_sf_gpu3d __attribute__((used));
 
 /* Scenes drawn and not sent yet, oldest first. Sending one while the swap of
  * the picture before it waits for a VBlank would block the CPU until then,
  * so a scene is sent at its own flip and the next one uses the other buffer. */
-static G3Scene sf_g3_scenes[2];
+#if SF_GLIDE && !defined(SF_HOST)
+/* GLIDE=1 draws the scene on screen again and again (glide.h), so that one
+ * stays untouched as well, and so does the one that replaces it next. */
+enum { SF_G3_SCENES = 4 };
+static SfShow sf_g3_shows[SF_G3_SCENES];
+static SfGlide sf_g3_glide;
+static uint16_t sf_g3_steps[37];
+static volatile uint8_t sf_g3_mode = SF_GLIDE_START;
+static const SfShow *volatile sf_g3_flipped;  /* the scene of the last flip */
+static volatile bool sf_g3_blank;  /* the layer is off: draw an empty picture */
+static void sf_g3_refresh(bool scene);
+/* Readable with melonds-stock --dump. */
+volatile struct {
+    uint32_t drawn, starts, cuts, dropped, ticks, peak_ticks, step;
+} g_sf_glide __attribute__((used));
+#else
+enum { SF_G3_SCENES = 2 };
+#endif
+static G3Scene sf_g3_scenes[SF_G3_SCENES];
 static struct {
     uint32_t ordinal, remaining;
     bool enabled, active, layer_on;
@@ -126,6 +155,39 @@ static uint32_t sf_g3_model(const G3Scene *s)
     return fixed + 187u * s->vertices + 383u * s->faces + 627u * s->lines + s->area * 277u / 128u +
            51u * s->rows + 4975u * s->culled + 2900u * s->flown + (s->stars_ran ? 9796u : 0u) +
            s->extra;
+}
+
+/* LIMIT: at most this many pictures a second in flight, 0 for no limit. The
+ * game moves everything once per picture, so this is also its speed. */
+#ifndef SF_LIMIT
+#define SF_LIMIT 0
+#endif
+enum { SF_LIMIT_LEAST = 10, SF_LIMIT_MOST = 20 };
+static uint8_t sf_g3_limit = SF_LIMIT;
+
+/* The Super FX instructions this drawing takes longer, so that drawings end
+ * at most once per period on average. One that ends late by up to a tick does
+ * not move the next one. Only pictures with the status bars count: scenes that
+ * follow their music keep their own pace. */
+static uint32_t sf_g3_hold(const SrGsu *g, const G3Scene *s, uint32_t length)
+{
+    if (!sf_g3_limit) return 0;
+    static uint32_t due;  /* in 1/256 ticks */
+    /* 262 lines a tick, and the instructions of a line as in schedule.h. */
+    const uint32_t tick = 262u * (g->clsr ? 925u : 370u);
+    const uint32_t end = (g_sf.ticks << 8) + (length << 5) / (tick >> 3);
+    const uint32_t period = 15386u / sf_g3_limit;  /* 60.1 ticks a second */
+    const int32_t early = (int32_t)(due - end);
+    if (!s->hud_ran || sf_g3.one || early > (int32_t)period) {
+        due = end + period;
+        return 0;
+    }
+    if (early <= 0) {
+        due = (early < -256 ? end - 256u : due) + period;
+        return 0;
+    }
+    due += period;
+    return (uint32_t)early * (tick >> 3) >> 5;
 }
 
 /* The picture the game shows on BG1: 224x192, 4bpp, at $2C00, in a mode
@@ -156,7 +218,11 @@ static void sf_g3_log(const G3Scene *s, bool native)
 #endif
 
 #if !defined(SF_HOST)
+#if SF_GLIDE
+static void sf_g3_hand_over(const G3Scene *s, SfShow *show);
+#else
 static void sf_g3_submit(const G3Scene *s);
+#endif
 #endif
 
 /* Texture memory after the sheets, and texture palette memory after the
@@ -197,9 +263,14 @@ static void sf_g3_textures(const SrGsu *g)
 static void sf_g3_send(void)
 {
 #if !defined(SF_HOST)
+#if SF_GLIDE
+    const unsigned at = (sf_g3.next - sf_g3.pending) & (SF_G3_SCENES - 1u);
+    sf_g3_hand_over(&sf_g3_scenes[at], &sf_g3_shows[at]);
+#else
     /* A swap queued at an earlier flip and not yet published goes first. */
     SnesDs_VideoHwIssue3dSwap();
     sf_g3_submit(&sf_g3_scenes[(sf_g3.next - sf_g3.pending) & 1u]);
+#endif
 #endif
     --sf_g3.pending;
 }
@@ -217,12 +288,25 @@ static void sf_g3_launch(SrGsu *g)
      * same tick as this launch. Two without a flip: show the older now. */
     if (sf_g3.pending == 2) {
         sf_g3_send();
-#if !defined(SF_HOST)
+#if SF_GLIDE && !defined(SF_HOST)
+        SnesDs_VideoHwQueue3dSwap(GL_TRANS_MANUALSORT);
+        SF_G3_PRESENT();
+#elif !defined(SF_HOST)
         glFlush(GL_TRANS_MANUALSORT);
 #endif
         ++g_sf_gpu3d.early_swaps;
     }
     G3Scene *s = &sf_g3_scenes[sf_g3.next];
+#if SF_GLIDE && !defined(SF_HOST)
+    if (sf_g3_glide.show == &sf_g3_shows[sf_g3.next]) {
+        /* Three scenes without a frame on screen: the picture stays as it
+         * is until the next one. */
+        const int irq = enterCriticalSection();
+        sf_g3_glide.show = NULL;
+        leaveCriticalSection(irq);
+        ++g_sf_glide.dropped;
+    }
+#endif
     if (!sf_g3_screen_ok(g)) ++g_sf_gpu3d.odd_screens;
 #if !defined(SF_HOST)
     const u32 start = SnesDs_Clock();
@@ -248,6 +332,9 @@ static void sf_g3_launch(SrGsu *g)
     if (!sf_g3.remaining) sf_g3.remaining = 1;
     g_sf_gpu3d.owed += sf_g3.remaining;
     g_sf_gpu3d.modelled += sf_g3_model(s);
+    const uint32_t hold = sf_g3_hold(g, s, sf_g3.remaining);
+    sf_g3.remaining += hold;
+    g_sf_gpu3d.held += hold;
     ++g_sf_gpu3d.native;
     g_sf_gpu3d.billboards += s->billboards;
     g_sf_gpu3d.textured += s->textured;
@@ -264,7 +351,7 @@ static void sf_g3_stop(SrGsu *g)
     const G3Scene *s = &sf_g3_scenes[sf_g3.next];
     if (!sf_g3.one) gpu3d_commit(g, s);
     if (s->clear_right) sf_pic_clear(g, 1);
-    sf_g3.next ^= 1u;
+    sf_g3.next = (sf_g3.next + 1u) & (SF_G3_SCENES - 1u);
     ++sf_g3.pending;  /* sent at its flip */
     g->pc = sf_g3.one ? 0x018455 : 0x01ac96;
     g->r[15] = (uint16_t)(g->pc + 1u);
@@ -409,14 +496,21 @@ static void sf_g3_screen(void)
  * face that left its shape, or NULL. */
 static void sf_g3_model_matrix(const G3Object *o, const uint32_t *flown)
 {
-    static const uint32_t still[2];
-    if (!flown) flown = still;
     const int32_t k = o->wide ? 64 : o->scale;
     for (unsigned i = 0; i < 9; ++i) MATRIX_LOAD4x3 = k * o->C[i];
+#if SF_GLIDE
+    int32_t off[3] = {0, 0, 0};
+    if (flown) sf_glide_flown(o, flown[0], off);
+    for (unsigned i = 0; i < 3; ++i) MATRIX_LOAD4x3 = (o->t[i] + off[i]) * 256;
+}
+#else
+    static const uint32_t still[2];
+    if (!flown) flown = still;
     MATRIX_LOAD4x3 = (o->t[0] + 2 * (int16_t)flown[0]) * 256;
     MATRIX_LOAD4x3 = (o->t[1] + 2 * ((int32_t)flown[0] >> 16)) * 256;
     MATRIX_LOAD4x3 = (o->t[2] + 2 * (int16_t)flown[1]) * 256;
 }
+#endif
 
 static inline uint16_t sf_g3_mix(uint16_t a, uint16_t b)
 {
@@ -531,7 +625,7 @@ static void sf_g3_points(G3Pen *pen, const G3Object *o, const uint32_t *w, unsig
     for (; count; --count, w += 2) {
         sf_g3_flat(pen, GL_TRIANGLES, (w[1] >> 24 & 15u) * 17u);
         const int32_t x = (int16_t)w[0], y = (int32_t)w[0] >> 16, z = (int16_t)w[1];
-        const int32_t depth = (x * o->C[2] + y * o->C[5] + z * o->C[8]) >> 15;
+        const int32_t depth = ((x * o->C[2] + y * o->C[5] + z * o->C[8]) >> 15) + (o->t[2] >> 1);
         const int32_t size = (depth * (int32_t)(w[1] >> 16 & 255u) + 128) >> 8;
         uint32_t down = 0;
         for (unsigned i = 0; i < 3; ++i)
@@ -551,12 +645,39 @@ static void sf_g3_square(int x0, int y0, int x1, int y1)
     GFX_VERTEX_XY = sf_g3_xy(x0, y1);
 }
 
+#if SF_GLIDE
+/* Sparks: squares of two picture pixels, so larger with their depth. */
+static void sf_g3_sparks(G3Pen *pen, const G3Object *o, const uint32_t *w, unsigned count, int behind)
+{
+    for (; count; --count, w += G3_SPARK_WORDS) {
+        int32_t at[3];
+        sf_glide_spark(w, behind, at);
+        const int32_t depth = (o->t[2] >> 1) + at[2];
+        if (depth < 0x100) continue;
+        const uint32_t size = (uint32_t)(depth < 0x3000 ? depth + 127 : 0x3000) >> 7;
+        sf_g3_flat(pen, GL_QUADS, (w[1] >> 16 & 15u) * 17u);
+        GFX_VERTEX16 = sf_g3_xy(at[0], at[1]);
+        GFX_VERTEX16 = (uint16_t)at[2];
+        GFX_VERTEX_DIFF = size;
+        GFX_VERTEX_DIFF = size << 10;
+        GFX_VERTEX_DIFF = -size & 1023u;
+    }
+}
+#endif
+
 /* One textured square per character, in the line's color. */
-static void sf_g3_text(G3Pen *pen, const G3Prim *p, const uint32_t *w, unsigned id)
+static void sf_g3_text(G3Pen *pen, const G3Prim *p, const uint32_t *w, const G3Object *places, unsigned id)
 {
     const uint32_t font = (uint32_t)(SF_G3_FONT_AT >> 3) | (5u << 20) | (4u << 23) | (2u << 26) | (1u << 29);
     const uint32_t colour = pen->cgram[p->color & 15u] & 0x7fffu;
+#if SF_GLIDE
+    const G3Object *const place = &places[w[0]];
+    const int left = (int)((place->t[0] + 128) >> 8), top = (int)((place->t[1] + 128) >> 8);
+    const int pitch = (int)place->t[2], bottom = top + (pitch >> 8);
+#else
+    (void)places;
     const int left = (int16_t)w[0], top = (int32_t)w[0] >> 16, pitch = (int)w[1], bottom = top + (pitch >> 8);
+#endif
     GFX_TEX_FORMAT = pen->texture = font;
     GFX_PAL_FORMAT = pen->palette = SF_G3_INK_AT / 8;  /* 8-byte units for four colors */
     if (pen->colour != colour) GFX_COLOR = pen->colour = colour;
@@ -578,7 +699,12 @@ static void sf_g3_text(G3Pen *pen, const G3Prim *p, const uint32_t *w, unsigned 
 
 /* Send one scene to the geometry engine, which transforms, projects and
  * clips it. Colours come from CGRAM now (at the flip). */
+#if SF_GLIDE
+/* An empty picture without a show. */
+static void sf_g3_submit(const SfShow *show, const G3Object *places)
+#else
 static void sf_g3_submit(const G3Scene *s)
+#endif
 {
     static bool powered;
     if (!powered) {
@@ -590,27 +716,43 @@ static void sf_g3_submit(const G3Scene *s)
     }
     const u32 start = SnesDs_Clock();
     static G3Pen pen;
+#if SF_GLIDE
+    const G3Scene *s = show ? show->scene : NULL;
+    pen.cgram = show ? show->cgram : NULL;
+#else
     pen.cgram = g_snes->ppu->cgram + 112;
+#endif
     pen.used = 0;
     memset(pen.of, 0, sizeof pen.of);
     pen.type = pen.format = pen.colour = pen.texture = ~0u;
+    glViewport(0, 0, 255, 191);
+#if SF_GLIDE
+    sf_g3_hofs = show ? show->hofs : 0;
+    sf_g3_vofs = show ? show->vofs : 0;
+    const uint32_t sheets = show ? show->sheets : 0u;
+#else
     /* The 3D layer follows BG1's scroll (one value per frame, wrapping at
      * the 256-pixel map). */
     sf_g3_hofs = (int)((g_snes->ppu->hScroll[0] + 128u) & 255u) - 128;
     sf_g3_vofs = (int)((g_snes->ppu->vScroll[0] + 128u) & 255u) - 128;
-    glViewport(0, 0, 255, 191);
     const uint32_t sheets = s->sprites | s->texfaces ? sf_g3_palette(pen.cgram) * 2u : 0u;  /* 16-byte units */
+    const G3Object *const places = s->object;
+#endif
     pen.palette = ~0u;
     /* Else the loaded object; FLOWN is a matrix for one face. */
     enum { NOTHING = -2, SCREEN = -1, FLOWN = G3_NO_OBJECT + 1 };
     int space = NOTHING;
     unsigned texture_ids = 0;
+#if SF_GLIDE
+    for (const G3Prim *p = s ? s->prim : NULL, *end = s ? p + s->prims : p; p != end; ++p) {
+#else
     for (const G3Prim *p = s->prim, *end = p + s->prims; p < end; ++p) {
+#endif
         const uint32_t *w = &s->word[p->first];
         const G3Object *o = NULL;
         const int want = p->object == G3_NO_OBJECT ? SCREEN : p->object;
         const unsigned n = p->count;
-        if (want != SCREEN) o = &s->object[want];
+        if (want != SCREEN) o = &places[want];
         if (want != space || p->moved) {
             if (want == SCREEN) sf_g3_screen();
             else if (space < 0) sf_g3_camera(s);
@@ -663,7 +805,13 @@ static void sf_g3_submit(const G3Scene *s)
             break;
         case G3_SPRITE: {
             /* Texels (s, t)..(s + w, t + w) over the size x size square. */
+#if SF_GLIDE
+            const G3Object *place = &places[w[4]];
+            const int x0 = (int)((place->t[0] + 128) >> 8), y0 = (int)((place->t[1] + 128) >> 8);
+            const int x1 = (int)((place->t[0] + place->t[2] + 128) >> 8), y1 = (int)((place->t[1] + place->t[2] + 128) >> 8);
+#else
             const int x0 = (int16_t)w[0], y0 = (int32_t)w[0] >> 16, x1 = x0 + (int)w[1], y1 = y0 + (int)w[1];
+#endif
             const int s0 = (int16_t)w[2] * 16, t0 = ((int32_t)w[2] >> 16) * 16;
             const int s1 = s0 + (int)w[3] * 16, t1 = t0 + (int)w[3] * 16;
             GFX_TEX_COORD = TEXTURE_PACK(s0, t0);
@@ -677,14 +825,18 @@ static void sf_g3_submit(const G3Scene *s)
             break;
         }
         case G3_TEXT:
-            sf_g3_text(&pen, p, w, G3_TEXTURE_ID + texture_ids++ % (64u - G3_TEXTURE_ID));
+            sf_g3_text(&pen, p, w, places, G3_TEXTURE_ID + texture_ids++ % (64u - G3_TEXTURE_ID));
             break;
         case G3_SPARKS:
+#if SF_GLIDE
+            sf_g3_sparks(&pen, o, w, n, sf_g3_glide.behind);
+#else
             for (unsigned i = 0; i < n; ++i) {
                 const int x = (int)(w[i] & 255u), y = (int)(w[i] >> 8 & 255u);
                 sf_g3_flat(&pen, GL_QUADS, (w[i] >> 16 & 15u) * 17u);
                 sf_g3_square(x, y, x + 2, y + 2);
             }
+#endif
             break;
         case G3_TEXPOLY: {
             const uint32_t *t = w + (o->wide ? 2 * n : n);
@@ -711,9 +863,73 @@ static void sf_g3_submit(const G3Scene *s)
     const u32 ticks = SnesDs_Clock() - start;
     g_sf_gpu3d.submit_ticks += ticks;
     if (ticks > g_sf_gpu3d.peak_submit_ticks) g_sf_gpu3d.peak_submit_ticks = ticks;
+#if SF_GLIDE
+    if (s) g_sf_gpu3d.prims += s->prims;
+#else
     g_sf_gpu3d.prims += s->prims;
+#endif
     ++g_sf_gpu3d.submitted;
 }
+
+#if SF_GLIDE
+/* At the flip: keep what the picture shows with it, for the interrupt. */
+static void sf_g3_hand_over(const G3Scene *s, SfShow *show)
+{
+    const Ppu *ppu = g_snes->ppu;
+    static bool hooked;
+    if (!hooked) {
+        /* Half a refresh over the mean of the last four pictures: most moves
+         * end just as the next begins. No division in the interrupt. */
+        for (unsigned n = 1; n < 37; ++n) sf_g3_steps[n] = (uint16_t)(SF_GLIDE_WHOLE * 4 / (n + 2));
+    }
+    show->scene = s;
+    memcpy(show->cgram, ppu->cgram + 112, sizeof show->cgram);
+    /* The 3D layer follows BG1's scroll (one value per frame, wrapping at
+     * the 256-pixel map). */
+    show->hofs = (int)((ppu->hScroll[0] + 128u) & 255u) - 128;
+    show->vofs = (int)((ppu->vScroll[0] + 128u) & 255u) - 128;
+    show->sheets = s->sprites | s->texfaces ? sf_g3_palette(show->cgram) * 2u : 0u;  /* 16-byte units */
+    sf_glide_link(show, sf_g3_flipped);
+    sf_g3_flipped = show;
+    if (!hooked) {
+        SnesDs_VideoHwSet3dRefresh(sf_g3_refresh);
+    }
+    hooked = true;
+}
+
+/* In the VBlank interrupt, once per refresh. scene: the frame of the last
+ * flip was published. The picture drawn here shows at the next VBlank, with
+ * the background as far on its way. */
+static void sf_g3_refresh(bool scene)
+{
+    SfGlide *const g = &sf_g3_glide;
+    const u32 start = SnesDs_Clock();
+    ++g->age;
+    if (scene && sf_g3_flipped) {
+        sf_glide_start(g, sf_g3_flipped, sf_g3_mode, sf_g3_steps);
+        sf_g3_blank = false;
+        ++g_sf_glide.starts;
+        if (g->part) ++g_sf_glide.cuts;
+        g_sf_glide.step = (uint32_t)g->step;
+    } else if (sf_g3_blank) {
+        sf_g3_blank = false;
+        g->show = NULL;
+        sf_g3_submit(NULL, NULL);
+        glFlush(GL_TRANS_MANUALSORT);
+        return;
+    } else if (!g->show || g->done) {
+        return;
+    }
+    sf_glide_next(g);
+    SnesDs_VideoHwGlide(g->part);
+    sf_g3_submit(g->show, g->now);
+    glFlush(GL_TRANS_MANUALSORT);
+    const u32 ticks = SnesDs_Clock() - start;
+    g_sf_glide.ticks += ticks;
+    if (ticks > g_sf_glide.peak_ticks) g_sf_glide.peak_ticks = ticks;
+    ++g_sf_glide.drawn;
+}
+#endif
 #pragma GCC pop_options
 #endif
 
@@ -731,6 +947,13 @@ static void sf_g3_show(bool native)
     }
 #if !defined(SF_HOST)
     if (native != sf_g3.layer_on) {
+#if SF_GLIDE
+        /* Its pictures start one refresh after the layer. */
+        if (!native) {
+            sf_g3_blank = true;
+            sf_g3_flipped = NULL;
+        }
+#endif
         SnesDs_VideoHwSet3dLayer(native ? 0 : -1);
         SF_G3_PRESENT();  /* the layer turns on or off */
     }

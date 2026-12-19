@@ -88,6 +88,21 @@ case "${OBJECTS:-0}:${CLOCKS:-0}" in
     0:*|1:1) ;;
     *) echo "Expected OBJECTS=0, or OBJECTS=1 with CLOCKS=1." >&2; exit 2 ;;
 esac
+# Check the presentation settings before generating any code or building ARM7.
+if [ "${GLIDE:-0}" != 0 ]; then
+    case "$GLIDE:${GPU3D:-0}:${TILT:-0}:${OBJECTS:-0}:${PRESENT:-0}" in
+        [12]:1:1:1:1) ;;
+        *) echo 'GLIDE=1 or 2 needs GPU3D=1, TILT=1, OBJECTS=1 and PRESENT=1.' >&2; exit 2 ;;
+    esac
+fi
+case "${MENU:-0}:${LIMIT:-0}:${GPU3D:-0}" in
+    0:0:*|[01]:1[0-9]:1|[01]:20:1) ;;
+    *) echo 'MENU=1 needs GPU3D=1 and LIMIT=10 to 20. With MENU=0, LIMIT=0 means no limit.' >&2; exit 2 ;;
+esac
+if [ "${GPU3D_PACE:-model}" = oracle ] && [ "${LIMIT:-0}" != 0 ]; then
+    echo "GPU3D_PACE=oracle requires MENU=0 and LIMIT=0 to preserve the recorded timings." >&2
+    exit 2
+fi
 case "${DISCOVERY:-0}" in
     0|1) ;;
     *) echo "Expected DISCOVERY=0 or 1." >&2; exit 2 ;;
@@ -172,7 +187,7 @@ run() {
     }
 }
 
-stage "CLOCKS=$CLOCKS COARSE=$COARSE GPU3D=$GPU3D PRESENT=$PRESENT TILT=${TILT:-0} CONTACT=$CONTACT UPLOAD=$UPLOAD OBJECTS=${OBJECTS:-0} DISCOVERY=$DISCOVERY"
+stage "CLOCKS=$CLOCKS COARSE=$COARSE GPU3D=$GPU3D PRESENT=$PRESENT TILT=${TILT:-0} GLIDE=${GLIDE:-0} MENU=${MENU:-0} LIMIT=${LIMIT:-0} CONTACT=$CONTACT UPLOAD=$UPLOAD OBJECTS=${OBJECTS:-0} DISCOVERY=$DISCOVERY"
 stage "Translating Super FX code"
 run go -C snesrecomp-go build -o "$PWD/build/tools/v2regen" ./cmd/v2regen
 set --
@@ -329,6 +344,15 @@ run sh "$SNESDS_ROOT/tools/build_arm7.sh"
 # The optional clock index shares the stock memory budget with general
 # ROM pages. Keep the same audio ring, GSU RAM and stack allocations.
 if [ "${GPU3D:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_3D_LAYER=1"; fi
+if [ "${GLIDE:-0}" != 0 ]; then
+    export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_3D_REFRESH=1"
+    export SNESDS_PORT_DEFS="${SNESDS_PORT_DEFS:-} -DSF_GLIDE=1 -DSF_GLIDE_START=$((GLIDE % 2))"
+fi
+if [ "${MENU:-0}" = 1 ]; then
+    export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_TOUCH_MENU=1"
+    export SNESDS_PORT_DEFS="${SNESDS_PORT_DEFS:-} -DSF_MENU=1"
+fi
+export SNESDS_PORT_DEFS="${SNESDS_PORT_DEFS:-} -DSF_LIMIT=${LIMIT:-0}"
 if [ "${TILT:-0}" = 1 ]; then export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_VIDEO_MODE2_TILT=1"; fi
 if [ "${PRESENT:-0}" = 1 ]; then
     export SNESDS_CFLAGS="$SNESDS_CFLAGS -DSNESDS_PRESENT_ON_CHANGE=1 -DSNESDS_PRESENT_DEFER_VRAM=3"

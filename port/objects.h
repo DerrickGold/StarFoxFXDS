@@ -151,6 +151,9 @@ static void sf_ob_draw(CpuState *cpu)
     const uint8_t flags = cpu->P;
     ob_put(fx + 0x0220, ob_word(ram + 0x195f));
     ob_put(fx + 0x00c8, ob_word(ram + 0xc3));
+#if SF_GPU3D && SF_GLIDE
+    for (unsigned i = 0; i < 3; ++i) g3_node_camera[i] = (uint16_t)ob_word(ram + 0xc1 + 2 * i);
+#endif
     retire_block(0x02f58f);
     if (stop) { /* PHP, PHB, the data bank, REP #$30 */
         ram[s] = flags;
@@ -203,6 +206,9 @@ static void sf_ob_draw(CpuState *cpu)
         q[0x1b] = e[0x0f];
         q[0x1c] = e[0x24];
         q[0x1d] = e[0x25];
+#if SF_GPU3D && SF_GLIDE
+        g3_node_object[drawn] = (uint16_t)o;
+#endif
         q += SF_OB_NODE;
         ++drawn;
     }

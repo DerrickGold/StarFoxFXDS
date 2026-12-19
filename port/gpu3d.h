@@ -63,11 +63,15 @@ enum {
  *   G3_TEXPOLY count corners, then s | t << 16 for each: a textured face.
  *   G3_RECT    picture pixels: left | top << 16, right | bottom << 16.
  *   G3_SPRITE  left | top << 16, size, s | t << 16, width: a square of
- *              texels scaled over a square of the picture.
+ *              texels scaled over a square of the picture. With GLIDE=1 the
+ *              record in G3Scene.object that holds its place follows.
  *   G3_TEXT    left | top << 16, pitch, then count characters, four per
- *              word. Each is a square glyph, pitch / 256 pixels wide.
+ *              word. Each is a square glyph, pitch / 256 pixels wide. With
+ *              GLIDE=1 the first word is the record that holds its place.
  *   G3_SPARKS  count squares of 2 x 2 picture pixels, one word each:
- *              x | y << 8 | color << 16.
+ *              x | y << 8 | color << 16. With GLIDE=1 three words, a point
+ *              of `object`, which is wide: x | y << 16, then
+ *              z | color << 16, and the last step in x, y and z, a byte each.
  * A corner of a narrow object is one word, x | y << 10 | z << 20 with ten
  * signed bits each (the DS engine's VTX_10). A wide object takes two, like
  * a point. The picture is 224 x 192 pixels. Camera space has x to the
@@ -80,12 +84,16 @@ enum {
  * its sheet. */
 enum { G3_POLY = 0, G3_LINE = 1, G3_RECT = 2, G3_POINTS = 3, G3_TEXPOLY = 4, G3_SPRITE = 5,
        G3_TEXT = 6, G3_SPARKS = 7 };
+/* GLIDE=1 (glide.h) finds each object again in the next scene. */
+#ifndef SF_GLIDE
+#define SF_GLIDE 0
+#endif
 enum { G3_SHEET_W = 256, G3_SHEET_H = 128, G3_SHEETS = 4, G3_SHEET_BANK = 0x12 };
 /* The scaled text's font, $14:BEBA: 16 x 16 pixels, one bit each, the left
  * one highest. One sheet holds 128 glyphs, 16 in a row. */
 enum { G3_FONT = 0x14 * 32768 + 0x3eba, G3_GLYPHS = 128, G3_GLYPH_ROWS = G3_GLYPHS };
 /* The particles at $1AAC in board RAM. */
-enum { G3_PARTICLE_RAM = 0x1aac, G3_PARTICLES = 300, G3_PARTICLE = 14 };
+enum { G3_PARTICLE_RAM = 0x1aac, G3_PARTICLES = 300, G3_PARTICLE = 14, G3_SPARK_WORDS = SF_GLIDE ? 3 : 1 };
 
 typedef struct {
     int16_t x, y, z;
@@ -99,6 +107,15 @@ typedef struct {
     int16_t scale;
     int32_t t[3];
     bool wide;
+#if SF_GLIDE
+    /* The game object and its shape, or 0 for points that stand still in the
+     * world: the ground dots, and the stars with G3_STARS as shape, which have
+     * their own camera. A scale of 0: fixed to the picture. The marker lines, or a
+     * billboard or a text, whose t is its left and top edge and its size (a
+     * character's width) in 1/256 of a picture pixel. */
+    uint16_t key, shape;
+    int16_t burst;  /* 256 * how far the faces of a burst shape have flown */
+#endif
 } G3Object;
 
 typedef struct {
@@ -107,7 +124,8 @@ typedef struct {
     uint8_t kind, object;
     uint8_t dither;
     bool moved;  /* two more words at the end: x | y << 16 and z, how far
-                  * the face has flown from its shape (camera space) */
+                  * the face has flown from its shape (camera space). With
+                  * GLIDE=1 its normal instead, a byte each, and nothing. */
 } G3Prim;
 
 /* Why something was left out of a scene. There is no second renderer: an
@@ -148,12 +166,31 @@ typedef struct {
     bool clear_right, dots_ran, hud_ran, particles, stars_ran, stars_moved, sparked;
     uint16_t dot_x, dot_y, dot_z, star_seed, spark_seed;
     uint16_t star[120][3];
+#if SF_GLIDE
+    uint16_t camera[3];  /* the camera in the world, and the world's axes */
+    int16_t view[9];     /* in camera space */
+    /* The stars' camera, at $C6 in board RAM. In flight it is the same one. In
+     * the intro it moves 16 a picture, and the ships' camera 62. */
+    uint16_t star_camera[3];
+#endif
 } G3Scene;
+
+#if SF_GLIDE
+/* The draw list: 30-byte nodes from $0EF2 on. The pass that writes the list
+ * keeps the game object (its address in work RAM) that each was made from,
+ * and the camera's position. */
+enum { G3_STARS = 1 };
+enum { G3_NODES = 0x0ef2, G3_NODE = 0x1e, G3_MAX_NODES = 96 };
+static uint16_t g3_node_object[G3_MAX_NODES], g3_node_camera[3];
+#endif
 
 typedef struct {
     const SrGsu *g;
     const uint8_t *ram;
     G3Scene *s;
+#if SF_GLIDE
+    uint16_t key, shape;  /* for G3Object */
+#endif
     /* Per object, as the GSU keeps them in RAM. */
     uint16_t w54, w4a, w4c, w52, w4e, w46, w44, w48, w1c, lod16, lod18;
     int16_t tx, ty, tz;
@@ -408,6 +445,10 @@ static unsigned g3_points_object(G3Ctx *c, const int16_t *C)
     o->t[0] = o->t[1] = o->t[2] = 0;
     o->scale = 1;
     o->wide = true;
+#if SF_GLIDE
+    o->key = o->shape = 0;
+    o->burst = 0;
+#endif
     return s->instances++;
 }
 
@@ -619,6 +660,11 @@ static unsigned g3_object(G3Ctx *c)
     o->t[2] = 2 * (c->tz > 0x2fff ? 0x2fff : c->tz) - round;
     o->scale = c->wide ? 1 : c->m;
     o->wide = c->wide;
+#if SF_GLIDE
+    o->key = c->key;
+    o->shape = c->shape;
+    o->burst = (int16_t)(g3_s8(c->w48) * 256);
+#endif
     return c->object = (uint8_t)s->instances++;
 }
 
@@ -753,13 +799,19 @@ static G3Vert g3_flown(const G3Ctx *c, const int8_t *normal)
     return (G3Vert){(int16_t)v[0], (int16_t)v[1], (int16_t)v[2]};
 }
 
-static inline void g3_move(G3Scene *s, G3Prim *p, unsigned at, const G3Vert *off)
+static inline void g3_move(G3Scene *s, G3Prim *p, unsigned at, const G3Vert *off, const uint8_t *normal)
 {
     if (!off) return;
     p->moved = true;
     ++s->flown;
+#if SF_GLIDE
+    s->word[p->first + at] = normal[0] | (uint32_t)normal[1] << 8 | (uint32_t)normal[2] << 16;
+    s->word[p->first + at + 1] = 0;
+#else
+    (void)normal;
     s->word[p->first + at] = g3_pair(off->x, off->y);
     s->word[p->first + at + 1] = (uint16_t)off->z;
+#endif
 }
 
 /* $8D14 with $42 = $FFFF: one (u, v) pair per corner from $82. The GSU
@@ -863,7 +915,7 @@ static uint16_t g3_faces(G3Ctx *c, uint16_t r14, bool *ret)
         const unsigned corners = c->wide ? 2 * count : count;
         G3Prim *p = g3_prim(c, count == 2 ? G3_LINE : G3_POLY, corners + (off ? 2u : 0u), count, col.flat);
         if (!p || s->fail) return 0;
-        g3_move(s, p, corners, off);
+        g3_move(s, p, corners, off, q + 3);
         p->object = (uint8_t)object;
         p->dither = 1;
         if (!g3_corners(c, &s->word[p->first], q + 6, count)) return 0;
@@ -1178,9 +1230,21 @@ static void g3_billboard(G3Ctx *c, uint16_t node, uint16_t hdr)
         s->fail |= G3_FAIL_BILLBOARD;
         return;
     }
-    G3Prim *p = g3_prim(c, G3_SPRITE, 4, 1, col.sheet);
+    G3Prim *p = g3_prim(c, G3_SPRITE, SF_GLIDE ? 5 : 4, 1, col.sheet);
     if (!p) return;
     uint32_t *out = &s->word[p->first];
+#if SF_GLIDE
+    const unsigned place = g3_points_object(c, NULL);
+    if (s->fail) return;
+    G3Object *o = &s->object[place];
+    o->t[0] = (int16_t)left * 256;
+    o->t[1] = (int16_t)top * 256;
+    o->t[2] = n * 256;
+    o->scale = 0;
+    o->key = c->key;
+    o->shape = c->shape;
+    out[4] = place;
+#endif
     out[0] = g3_pair(left, top);
     out[1] = n;
     out[2] = g3_pair(col.s0, col.t0);
@@ -1243,6 +1307,18 @@ static void g3_text(G3Ctx *c, uint16_t node)
     uint32_t *out = &s->word[p->first];
     out[0] = g3_pair(left, top);
     out[1] = (uint32_t)pitch;
+#if SF_GLIDE
+    const unsigned place = g3_points_object(c, NULL);
+    if (s->fail) return;
+    G3Object *o = &s->object[place];
+    o->t[0] = left * 256;
+    o->t[1] = top * 256;
+    o->t[2] = pitch;
+    o->scale = 0;
+    o->key = c->key;
+    o->shape = (uint16_t)(text + first);
+    out[0] = place;
+#endif
     for (unsigned i = 0; i < n; ++i) {
         if (!(i & 3)) out[2 + i / 4] = 0;
         out[2 + i / 4] |= (uint32_t)g3_rb(c, 0x14, (uint16_t)(text + first + i)) << (8 * (i & 3));
@@ -1327,6 +1403,16 @@ static void g3_sparks(G3Ctx *c, uint16_t node)
         s->extra += 250u * g3_b(c, (uint16_t)(node + 12));
     }
     G3Prim *run = NULL;
+#if SF_GLIDE
+    const unsigned place = g3_points_object(c, NULL);
+    if (s->fail) return;
+    G3Object *o = &s->object[place];
+    o->t[0] = 2 * c->tx;
+    o->t[1] = 2 * c->ty;
+    o->t[2] = 2 * c->tz;
+    o->key = c->key;
+    o->shape = 1;  /* no shape is there: its axes are the camera's */
+#endif
     for (uint8_t *p = g3_particle, *end = p + sizeof g3_particle; p < end; p += G3_PARTICLE) {
         if ((uint16_t)(p[12] | p[13] << 8) != key) continue;
         int at[3];
@@ -1335,6 +1421,9 @@ static void g3_sparks(G3Ctx *c, uint16_t node)
             g3_put(p + 6 + 2 * k, at[k]);
         }
         const unsigned flags = p[1] |= 1;
+#if SF_GLIDE
+        const uint32_t step = p[3] | (uint32_t)p[4] << 8 | (uint32_t)p[5] << 16;
+#endif
         if (flags & 2) p[4] = (uint8_t)(p[4] + 2);
         s->extra += 150u;
         const int16_t x = (int16_t)(at[0] + c->tx), y = (int16_t)(at[1] + c->ty);
@@ -1344,15 +1433,24 @@ static void g3_sparks(G3Ctx *c, uint16_t node)
         const int16_t r = (int16_t)g3_rw(c, 0x14, (uint16_t)(0x896c + (z & 0xfffe)));
         const uint16_t sx = (uint16_t)(g3_fm(x, r) + 0x70), sy = (uint16_t)(g3_fm(y, r) + 0x60);
         if (sx >= 0xde || sy >= 0xbe) continue;
-        if (!run || run->count == 255 || s->words >= G3_MAX_WORDS) {
+        if (!run || run->count == 255 || s->words + G3_SPARK_WORDS > G3_MAX_WORDS) {
             run = g3_prim(c, G3_SPARKS, 0, 0, 0);
             if (!run) return;
-            if (s->words >= G3_MAX_WORDS) {
+            if (s->words + G3_SPARK_WORDS > G3_MAX_WORDS) {
                 s->fail |= G3_FAIL_FULL;
                 return;
             }
+#if SF_GLIDE
+            run->object = (uint8_t)place;
+#endif
         }
+#if SF_GLIDE
+        s->word[s->words++] = g3_pair(at[0], at[1]);
+        s->word[s->words++] = (uint16_t)at[2] | (uint32_t)p[2] << 16;
+        s->word[s->words++] = step;
+#else
         s->word[s->words++] = sx | (uint32_t)sy << 8 | (uint32_t)p[2] << 16;
+#endif
         ++run->count;
         ++s->sparks;
     }
@@ -1371,6 +1469,9 @@ static void g3_marker(G3Ctx *c)
     const int a = g3_s8(g3_rb(c, 0, (uint16_t)(0x98a5 + (angle & 255))));
     const int b = g3_s8(g3_rb(c, 0, (uint16_t)(0x98e5 + (angle & 255))));
     const unsigned lit = g3_w(c, 0x2b26), object = g3_points_object(c, NULL);
+#if SF_GLIDE
+    if (!s->fail) s->object[object].scale = 0;
+#endif
     uint8_t color[2];
     color[0] = color[1] = g3_b(c, 0x2b24);
     for (unsigned i = 0; i < 4 && !s->fail; ++i) {
@@ -1420,6 +1521,11 @@ static void g3_objects(G3Ctx *c)
         const uint8_t a24 = g3_b(c, (uint16_t)(node + 6)), flags = g3_b(c, (uint16_t)(node + 7));
         uint16_t hdr = g3_w(c, (uint16_t)(node + 8));
         int16_t x, y, z;
+#if SF_GLIDE
+        const unsigned place = (uint16_t)(node - G3_NODES) / G3_NODE;
+        c->key = place < G3_MAX_NODES ? (uint16_t)(g3_node_object[place] << 1 | c->pass1) : 0;
+        c->shape = hdr;
+#endif
         if (c->pass1) {
             c->w54 = (flags & 4) ? 0x1000 : 0;
             if (!(flags & 0x0c)) goto next;
@@ -1567,6 +1673,9 @@ static void g3_stars(G3Ctx *c)
     /* $AA09: colour by distance. The DS engine turns and projects them. */
     const uint8_t tint = g3_b(c, 0x1a26);
     const unsigned object = g3_points_object(c, M);
+#if SF_GLIDE
+    if (!s->fail) s->object[object].shape = G3_STARS;
+#endif
     G3Prim *run = NULL;
     for (unsigned i = 0; i < 120; ++i) {
         uint16_t w[3];
@@ -1808,6 +1917,12 @@ static G3Ctx *g3_begin(const SrGsu *g, const uint8_t *ram, G3Scene *s)
     s->cx = (int16_t)g3_w(c, 0x34);
     s->cy = (int16_t)g3_w(c, 0x36);
     c->pass1 = false;
+#if SF_GLIDE
+    c->key = c->shape = 1;
+    for (unsigned i = 0; i < 3; ++i) s->camera[i] = g3_node_camera[i];
+    for (unsigned i = 0; i < 3; ++i) s->star_camera[i] = g3_w(c, (uint16_t)(0xc6 + 2 * i));
+    for (unsigned i = 0; i < 9; ++i) s->view[i] = (int16_t)g3_w(c, (uint16_t)(0xd2 + 2 * i));
+#endif
     memcpy(c->vis, ram + 0x0e72, sizeof c->vis);
     return c;
 }

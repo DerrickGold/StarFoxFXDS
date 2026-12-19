@@ -533,6 +533,9 @@ static void run_frame(void)
     if (flags < 0) fail(6);
     if (flags & RTL_GAME_FRAME_NMI_ENTERED) interrupt(kNmi);
     ++g_sf.ticks;
+#if SF_UPLOAD
+    sf_up_tick();
+#endif
     status();
 }
 
@@ -661,6 +664,10 @@ static const RtlGameModule module = {
     .identity = &identity, .execution = &execution,
 };
 
+#if SF_MENU
+#include "menu.h"
+#endif
+
 int main(int argc, char **argv)
 {
     static char path[kSnesDsLaunchPathCapacity];
@@ -669,6 +676,9 @@ int main(int argc, char **argv)
         .boot = boot, .gsu = &board, .crop_top = 16,
         .spc_live_ports = true, .external_rom = "fat:/sf.sfc",
         .pad = sf_warp_pad,
+#if SF_MENU
+        .menu = &sf_menu,
+#endif
     };
     if (argc > 0 && SnesDs_ResolveLaunchPath(argv[0], path, sizeof path))
         game.launch_path = path;

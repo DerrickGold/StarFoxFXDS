@@ -3029,6 +3029,252 @@ one face and the native renderer leaves them black.
 - Fewer or simpler models. They were not what took the time.
 - The missing cockpit face. It shows for about a tenth of a second.
 
+### Effects, the bottom rows and timekeeping
+
+Three faults seen on a DS with v0.3.0, and the cost of the guest clock.
+
+**The bomb and other colour effects.** The game draws the blast by adding a
+fixed colour to the backgrounds inside a window whose edges change per line,
+after about three ticks of a flash over the whole picture. The shared
+renderer had this effect for Mode 1 only, and the stages are Mode 2. The
+addend was also refused when the game selects an empty subscreen, which the
+SNES replaces with the fixed colour. The colour plane takes DS BG3 at
+priority 1, so the renderer packs the backgrounds and the 3D picture into
+priorities 2 and 3 while the effect shows. The plane's one tile lies in an
+area that BG1 may borrow. The first version gave it back one picture late,
+which showed the circle and lost the flash before it.
+
+**The bottom rows.** The game blanks the SNES from display line 190 of the DS
+picture. With no layer on, the DS showed the backdrop colour there. An HBlank
+channel now sets the master brightness to black for blanked lines. It uses the
+first channel whose own registers stay constant. One was free in every picture
+checked from stages 1 and 2.
+
+**The voice before a mission.** The next sound upload stopped the driver while
+"good luck" was still playing. The original reaches that upload later, because
+its loading takes longer. `sf_up_finish_clip` holds an upload until 60 ticks
+after the last sound effect command seen when the upload begins. Display
+frames continue during the wait. The deadline stays fixed even if the sound
+driver has yet to acknowledge the command.
+
+**The guest clock.** It took 1.84 ms of every tick in stage 2. Four changes:
+
+- An armed budget in the short checkpoint path is the permission to skip
+  everything else (`clock_inline.h`). The handlers of an interrupt arm one too.
+- HDMA's share of the clock is measured every eighth display frame, and again
+  when a raster line changes (`sr_hdma_clocks_hold`).
+- A drawing that the port runs natively receives its time once, at its end
+  (`sr_gsu_defer`), not once per screen line. A drawing that is still running
+  at the end of a display frame keeps the lines it has had
+  (`sr_gsu_credit`). Without that the game drew 2 to 4% fewer pictures.
+- Checks for the game's own wait loops and scheduled sites use one table byte
+  per block.
+
+These emulator measurements compare v0.3.0 with the original prototype
+(`27d3bd8`), before the scheduler review and flight cap. Stage 2 inputs
+shift by 43 ticks to account for the voice. Hardware timings remain unverified.
+
+| Flight | Build | FPS | Slowest second | ARM9 work per tick | Clock per tick | Pictures |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stage 1, ticks 9600-12600 | v0.3.0 | 60.09 | 58.5 | 12.27 ms | 1.76 ms | 644 |
+| Stage 1, ticks 9600-12600 | Prototype | 60.10 | 59.2 | 11.75 ms | 0.91 ms | 648 |
+| Stage 2, ticks 5600-8600 | v0.3.0 | 60.10 | 57.4 | 13.77 ms | 1.84 ms | 920 |
+| Stage 2, ticks 5643-8643 | Prototype | 60.10 | 57.1 | 12.92 ms | 1.10 ms | 922 |
+| Stage 1, all of it | v0.3.0 | | 58.5 | 12.20 ms | | 2,669 |
+| Stage 1, all of it | Prototype | | 56.6 | 11.67 ms | | 2,662 |
+| Stage 2, all of it | v0.3.0 | | 55.1 | 14.04 ms | | 1,826 |
+| Stage 2, all of it | Prototype | | 54.0 | 13.11 ms | | 1,748 |
+
+Work per tick includes time spent waiting for the bus, not the idle wait for
+the next VBlank. The slowest seconds are now those with a bomb on screen, which
+v0.3.0 did not draw. Seconds that need more than 14.5 ms per tick fell from 42
+to 20 of 99 in stage 2 and from 10 to 4 of 183 in stage 1. Two builds that
+differ by one line were 0.4 ms apart in stage 1, so smaller differences than
+that say nothing. 228,348 bytes stay free on ARM9.
+
+**Movement is per picture.** The game moves everything by a fixed step per
+picture and does not look at how long the picture took. Over 3,318 pictures of
+stages 1 and 2 on the host, the camera went 62 units forward per picture,
+whether the picture took 3, 4, 5 or 6 ticks. Of 14,971 object steps across two
+pictures of different length, 14,724 were closer to the same step per picture
+and 247 to the same step per tick. So the pace of the game is its picture rate:
+drawing more pictures through the game's own loop makes it faster.
+
+**Other approaches tested or left out**
+
+- Full-screen colour through the palette instead of a plane. It cannot follow
+  the circle, and the 3D picture does not use the palette.
+- Brightness from a VCOUNT interrupt. It costs an interrupt per frame, and
+  a DMA channel is free.
+- Reading the voice's state from the ARM7 before an upload. It is exact, but
+  needs a new message. The fixed wait was enough for the reported clip.
+- Constant costs for blocks in shared compact bodies and for blocks above 508
+  clocks. Estimated at 0.1 ms per tick together. Needs the generator.
+- Blocks without a checkpoint of their own. Estimated at 0.2 to 0.3 ms per
+  tick. Needs the generator.
+
+### In-between pictures
+
+An experiment, off by default: `make debug GLIDE=1`. The game moves everything
+once per picture (the section above), 13 times a second in level 1 and 18 in
+level 2, so more pictures through its own loop would be a faster game. `GLIDE=1`
+leaves the loop alone. The DS draws the scene it already has again at every
+refresh, with every object part of the way from where the last picture had it
+(`port/glide.h`). Game speed, input and objects do not change.
+
+`GLIDE=1` starts with it on, `GLIDE=2` with it off. `SMOOTH MOTION` in the
+bottom screen's menu (the next section) turns it on or off. A move goes from the
+last picture to the new one, which shows things about 2.3 to 2.6 refreshes
+late. Off shows the new picture at once. Both show a picture one refresh
+(17 ms) later than a cartridge without `GLIDE`. The delays come from the
+picture times of one run of each level (2,609 and 1,624 pictures) put through
+the rule below. They are not measured on a DS.
+
+How it works:
+
+- The scene is drawn in the VBlank interrupt (`SNESDS_3D_REFRESH` in
+  snesrecomp-nds), not by the game's ticks, so a late tick does not hold a
+  picture back. Scenes need four buffers instead of two.
+- The flip keeps what the old code read there: palette 7, BG1's scroll and the
+  texture palette. A move begins when the frame of that flip is published.
+- An object is found again by its address in work RAM and its shape, which the
+  native draw list pass (`OBJECTS=1`) records. On the host 96.2% of 12,703
+  objects in level 1 and 94.4% of 8,313 in level 2 were in the scene before
+  too, and no two shared a key.
+- Ground dots, stars and new objects move as the camera does between the two
+  scenes, from its position in work RAM (`$C1`, `$C3`, `$C5`) and its matrix in
+  board RAM (`$D2`). For the dots, a grid that wraps, this was right to 2.5
+  units in 99 of 100 pictures. The position at `$C6` in board RAM is stale in
+  level 1.
+- The stars go by `$C6`, the camera that the game placed them with. In flight it
+  moved exactly as the other one did. In the intro it moves 16 units a picture
+  while the ships' camera moves 62. Before this the intro's stars went by the
+  ships' camera: in a film of every refresh a star jumped back two pixels with
+  each picture and then went forward three. Now it goes one way. The other stars
+  of the intro are a flat background that scrolls one pixel per picture, which
+  has no step in between.
+- The matrix of a flat shadow has an axis without length. The test for large
+  turns took that for a turn, so such shadows moved but did not turn on the way.
+  In a recorded flight of level 1 this was 1,804 of 13,724 objects. The 142 left
+  turn by more than 60 degrees.
+- A move takes the mean of the last four pictures plus half a refresh. Of the
+  rules tried on the recorded picture times this left the steps most even for
+  its delay: 0.19 of the mean step (0.22 in level 2), against 1.77 (1.56) with
+  one jump per picture.
+- The tilted background and sprites that move by at most 32 pixels, such as the
+  sight in level 2, take the same part of their way at the same refresh.
+- Level 2's asteroid belt draws tiles in several palettes, which the tilted
+  layer could not show: it stayed level and jumped with each picture. Such
+  tiles now get a copy per palette (`SNESDS_VIDEO_TILT_COPIES`, on with
+  `GLIDE` only), so the belt tilts and moves too.
+- A spark moves by its own speed once per picture, so its record in the scene
+  holds that last step and needs no match. On the host 4,901 of 5,081 sparks of
+  level 2 stood where this step begins in the picture before. The other 180 were
+  new. The recorded flights of level 1 and Training have none.
+- The faces of a burst shape fly along their normals, by a distance that the
+  object counts up by one per picture. The scene holds the normal, and the
+  distance takes its way like the object's place. Against the game's own rule
+  this is up to 1.5 units per step of the distance further out.
+- A scaled text, such as the number of a ring, moves and grows like a
+  billboard.
+- A camera step over 400 units, an object step over 1,000 units or a turn over
+  60 degrees is shown at once.
+
+Shown at once too, so still at the game's rate: the turning marker lines around
+the sight, the bomb's circle (a color window), flashes and the status bars.
+
+Measured in the emulator with the inputs of the section above, against the same
+code without `GLIDE`:
+
+| | Level 1 | Level 2 |
+| --- | ---: | ---: |
+| ARM9 work in the window, ms per tick | 11.75 -> 11.89 | 12.92 -> 13.58 |
+| ARM9 work in the whole level | 11.67 -> 11.93 | 13.11 -> 13.77 |
+| Slowest second, ticks per second | 56.6 -> 56.0 | 54.0 -> 50.5 |
+| Seconds above 14.5 ms per tick | 4 -> 11 of 183 | 20 -> 35 of 99 |
+| Pictures of the game in the level | 2,662 -> 2,676 | 1,748 -> 1,825 |
+
+Placement moves such numbers by some 0.4 ms. In a first build the functions of
+the feature alone took 0.74 ms per tick in level 1 and 0.65 in level 2, most of
+it for sending the scene. Over whole levels one picture takes 0.55 to 0.71 ms in
+the interrupt on average and 1.5 ms at most. It also takes 49 KB of heap. With the feature off in
+the same cartridge, 93 of 120 refreshes of a flight in level 1 repeated the
+picture; with blended pictures 2 did.
+
+Sparks, fragments and texts added at most 0.15 ms per tick to the whole-level
+work, which is within what placement alone does. In a film of level 2 the
+pattern of some 60 sparks used to change by 56 to 69% of its pixels at every
+fifth refresh and by about 9% between. Now it changes by 19 to 37% at each.
+
+`sh tools/gpu3d/glide.sh` checks the moves in a made-up world.
+
+Paths not taken:
+
+- Recording each scene once as a command list and sending it by DMA with only
+  the matrices changed. It should remove most of the 0.5 ms.
+- Going on from the new picture by as much as the last step instead of moving up
+  to it. It was not late, but every turn and stop overshot. On a DS it looked
+  jerky, so it was taken out.
+- Keeping turned matrices at full length. A blended turn of 60 degrees shrinks
+  a shape by up to 13% half way.
+- Delta time in the game's own code. It would mean rewriting every object.
+
+### Bottom-screen menu and picture limit
+
+`MENU=1`, the default of a `PERFORMANCE=1` build with the 3D engine, puts a menu
+on the bottom screen (`port/menu.h`, with `SNESDS_TOUCH_MENU` in snesrecomp-nds).
+The game uses every button, so it is worked by touch:
+
+- `SMOOTH MOTION` turns the in-between pictures on or off. Only with `GLIDE`.
+- `FX FRAME LIMIT` is the most Super FX pictures a second in flight, 10 to 20. The
+  rest of the game still runs 60 times a second.
+- `VOLUME` has ten steps and silence. The loudest is the loudness without a menu.
+- `DEBUG` shows the status panel and `SCREEN OFF` turns the bottom screen off,
+  its light included. Any tap brings the menu back and does nothing else.
+
+An error turns the screen on and shows the panel and its message. The game
+reads its message font from the ROM. On menu open, `port/menu.h` draws
+the starfield behind the title and controls using the shared menu's
+background callback. The settings last until power-off.
+
+The limit exists because the game moves everything once per picture, so a scene
+with little in it plays faster. Level 2 starts at some 18 pictures a second.
+`LIMIT` sets the first value, 15 by default. It makes the
+Super FX drawing take longer, so the game waits as it does for a slow picture.
+Music and timers that count ticks are not slowed. Drawings end at most once per
+period on average, and one that is late by up to a tick does not move the next.
+Only pictures with the status bars count, so the intro, the map and the launch
+keep their pace.
+
+On the host, the first 400 pictures of level 2:
+
+| Limit | none | 10 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 20 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pictures a second | 17.94 | 10.04 | 12.03 | 13.02 | 13.97 | 14.89 | 15.74 | 16.48 | 17.21 | 17.94 |
+
+High limits fall short because single pictures take longer than the period.
+
+Measured in the emulator against a cartridge without menu and limit, with the
+same inputs and `GLIDE=1`. Flights with another limit go differently:
+
+| | Level 1 | Level 2 |
+| --- | ---: | ---: |
+| ARM9 work in the whole level, ms per tick, limit 20 | 11.93 -> 11.83 | 13.77 -> 13.64 |
+| The same, limit 15 | 11.93 -> 11.52 | 13.77 -> 11.88 |
+| Seconds above 14.5 ms per tick, limit 15 | 11 -> 9 of 183 | 35 -> 7 of 99 |
+| Pictures of the game in the level, limit 15 | 2,676 -> 2,555 | 1,825 -> 1,482 |
+
+The limit 20 row is from a build without the two fixes to the stars and shadows
+above.
+
+Paths not taken:
+
+- Limiting by whole ticks per picture. It allows only 20, 15, 12 and 10.
+- Holding back the flip instead of the drawing. The game would already have
+  moved its objects for the picture after it.
+- A limit for every scene. The intro and the launches follow their music.
+- Saving the settings. The cartridge writes no file today.
+
 ### Static callback coverage
 
 Shooting in Corneria used to stop the game with `SF error 1`. The trap

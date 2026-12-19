@@ -21,7 +21,13 @@
  * from its wait at $FFCF to the driver's entry at $0400.
  *
  * The heads of an empty list pass through the real checkpoint, and every
- * byte is charged as one lap of the linear loop at $03:B221. */
+ * byte is charged as one lap of the linear loop at $03:B221.
+ *
+ * The $FF request silences every voice. The original reaches it after its
+ * loading loops: 57 ticks after the "good luck" command ($13), whose sample
+ * starts 16 ticks later and lasts 41. With those loops shortened
+ * (port/loading.h) the request came after 45 ticks and cut the sample, so it
+ * now waits until SF_UP_CLIP ticks after the last sound effect command. */
 #include <string.h>
 #include "snesrecomp/game/apu_sync.h"
 #include "snes/apu.h"
@@ -33,6 +39,7 @@
 #endif
 
 /* SF_UP_WAIT: CPU cycles, 3.5 per cycle of the SPC700. */
+enum { SF_UP_CLIP = 60 };
 enum { SF_UP_LIST = 0xaee9, SF_UP_DRIVER = 0x8020, SF_UP_CHUNK = 512, SF_UP_WAIT = 1792 };
 
 typedef struct {
@@ -132,6 +139,27 @@ static bool sf_up_walk(unsigned x, SfUpPlan *p, bool write)
     return true;
 }
 
+/* $1F51 holds a sound effect command from the frame that sends it until the
+ * driver has echoed it. Called once per tick. */
+static uint32_t sf_up_command;
+static inline void sf_up_tick(void)
+{
+    if (g_ram[0x1f51]) sf_up_command = g_sf.ticks;
+}
+
+/* Display frames pass as they do at any other wait of the game. */
+static void sf_up_finish_clip(uint32_t pc)
+{
+    /* sf_up_tick runs during the yield. An unacknowledged command must
+     * not move this upload's deadline forward on every display frame. */
+    const uint32_t command = sf_up_command;
+    while (command && g_sf.ticks - command < SF_UP_CLIP) {
+        resume_pc = pc;
+        cpu_yield_execution(suspend, NULL);
+    }
+    sf_up_command = 0;
+}
+
 static void sf_up_head(CpuState *cpu, uint32_t pc, unsigned m, unsigned x)
 {
     cpu->m_flag = (uint8_t)m;
@@ -213,6 +241,7 @@ RecompReturn SfSpcUpload(CpuState *cpu, RecompCompiledEntry source)
     (void)source;
     const uint8_t db = cpu->DB;
     const unsigned s = cpu->S;
+    sf_up_finish_clip(0x03b109);
     /* SEP #$20, SEI, LDA $03AEE9,X, STA $1F47, INX, STX $1F63, LDA $1F65 */
     sf_up_head(cpu, 0x03b109, cpu->m_flag, cpu->x_flag);
     const unsigned xw = cpu->x_flag ? 0u : 1u;

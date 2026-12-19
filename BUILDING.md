@@ -37,7 +37,7 @@ With `UPLOAD=0`, [fast boot](docs/CARTRIDGE.md#integrated-fast-boot)
 computes verified boot ROM handshakes instead and reserves 8 KiB of ARM7
 sample space for upload code. `FAST_BOOT=0` restores the previous
 single-byte handshake and decoded sample capacity.
-The lower panel reports guest video ticks. A complete 3D picture takes
+Tap **DEBUG** on the lower screen to see guest video ticks. A 3D picture takes
 several ticks. Use Start during the opening to request the shorter route
 to the title. In the local interactive runner Start is Enter.
 
@@ -77,8 +77,22 @@ The build prints the timing, renderer and upload switches before translation.
 | CPU | Compact `-O1`, packed runs, relocated loops, `CLOCKS=1`, `CLOCK_LOOPS=1` and `COARSE=1` |
 | Super FX | `GSU_CLUSTERS`, `GSU_EDGE_LOCALS`, `GSU_BRANCHES`, `GSU_MASKS`, `GSU_LAYOUT` and `GSU_MATH` |
 | Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `TILT=1`, `CLIP_HEIGHT=1` and `HDMA_STABLE=1`. `POLYGONS=1` counts with `GPU3D=0` only |
+| Touch menu | `MENU=1`, flight picture limit `LIMIT=15`, interpolation disabled (`GLIDE=0`) |
 | Game hooks | Guarded object contact checks (`CONTACT=1`), passes over the live objects (`OBJECTS=1`) and native sound bank transfers (`UPLOAD=1`) |
 | Memory and boot | `FIT=1`, paged ROM and ARM7 audio. `FAST_BOOT=1` with `UPLOAD=0` only |
+
+The [touch menu](port/menu.h) adjusts volume and flight speed. The game
+moves once per Super FX picture. `LIMIT=10` through `LIMIT=20` set the
+initial maximum pictures per second during flight. `make debug MENU=0`
+restores the status panel and defaults to uncapped flight. Timing replays
+with `GPU3D_PACE=oracle` require `MENU=0 LIMIT=0` and select both automatically.
+
+For [experimental interpolation](docs/CARTRIDGE.md#in-between-pictures), use
+`make debug GLIDE=1` to start with smooth motion on or `GLIDE=2` to start
+with it off. Both add a **SMOOTH MOTION** switch when the menu is enabled.
+The DS draws intermediate pictures without advancing the game. This costs
+memory and adds display latency even when the switch is off. The option
+requires `GPU3D=1 TILT=1 OBJECTS=1 PRESENT=1`.
 
 The [3D renderer](tools/gpu3d/README.md) draws supported shapes using the
 DS geometry engine. Textures use VRAM bank D, leaving bank C for the ARM7
@@ -139,6 +153,7 @@ run the following from this directory.
 ```sh
 make regen
 sh tools/host/check.sh
+sh tools/gpu3d/glide.sh    # synthetic movement and scene capacity, no ROM required
 ```
 
 This uses the same generated CPU and GSU and game callbacks, with resident

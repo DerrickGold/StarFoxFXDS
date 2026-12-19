@@ -48,7 +48,8 @@ Renaming a different revision will still fail the check.
 
 - **Loading** can leave the top screen black briefly while the sound driver starts.
 - **Graphics** use the DS 3D renderer. Polygon edges, transparency, dithering and some transitions can look different from the SNES.
-- **Frame counters** on the bottom screen show game updates per second under `FPS` and displayed pictures per second under `Shown`. A single picture can take several updates.
+- **The bottom screen** shows the status panel in v0.3.0. Current source builds open a touch menu with **DEBUG**, **SCREEN OFF**, volume and **FX FRAME LIMIT**. Tap to return from the panel or wake the screen. The default limit is 15 Super FX pictures per second in flight. Lower limits slow flight. Settings last until power-off.
+- **Frame counters** in the debug panel show game updates per second under `FPS` and displayed pictures per second under `Shown`. A single picture can take several updates.
 - **Testing** covers Training and selected campaign routes in melonDS. See the [release notes](RELEASE.md) for the test results and remaining differences.
 
 When [reporting an issue](https://github.com/DerrickGold/StarFoxFXDS/issues),
@@ -58,8 +59,8 @@ screens if possible. Please keep ROMs and save data out of reports.
 ## Build from source
 
 Install GNU Make, Go 1.27.4 or newer and BlocksDS through Wonderful.
-The [build guide](https://github.com/DerrickGold/StarFoxFXDS/blob/v0.3.0/BUILDING.md)
-covers toolchain paths, the performance settings and the replay checks.
+The commands below build the tagged demo. To try the touch menu and optional
+smooth motion, omit `--branch v0.3.0` and follow the [current build guide](BUILDING.md).
 
 ```sh
 git clone --branch v0.3.0 --recurse-submodules https://github.com/DerrickGold/StarFoxFXDS.git StarFoxDS
