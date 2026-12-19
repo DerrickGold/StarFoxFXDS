@@ -48,7 +48,7 @@ these measurements. The measured runner SHA-256 was
 Use a local headerless US Rev 2 `sf.sfc`, 1 MiB, CRC32 `8FC4E6D0`.
 [Check the dump](CARTRIDGE.md#identify-the-input) before investigating
 a mismatch. The pinned submodules provide the compiler and the DS runtime.
-No Super FX BIOS is needed. See [prerequisites](../README.md#local-build).
+No Super FX BIOS is needed. See [prerequisites](../BUILDING.md#local-build).
 Keep the ROM, generated code, debug cartridge and captures out of Git.
 Use each project's own build directory. Keep one current game image
 and save logs, reports and hashes before changing flags.
@@ -79,7 +79,7 @@ sh tools/host/check.sh
 sh tools/host/corneria.sh
 ~~~
 
-Plain `make debug` now uses the [gameplay defaults](../README.md#gameplay-defaults).
+Plain `make debug` now uses the [gameplay defaults](../BUILDING.md#gameplay-defaults).
 `PERFORMANCE=0` preserves the historical starting point for this comparison.
 The command above uses compact O1, a 42 × 4 KiB ROM cache and actual
 link-driven placement. Leave `CLOCK_WINDOWS`, `GSU_GUARDED`,

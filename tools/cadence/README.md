@@ -229,7 +229,7 @@ paired branches and `GSU_MASKS=1` for bit-mask drawing. The
 [region layout trial](../../docs/CARTRIDGE.md#region-layout-and-scanout-trial)
 also uses `GSU_LAYOUT=1` for finer grouping and guarded returns and
 `HDMA_STABLE=1` for stable scanline spans. These switches are off in this reference configuration.
-See the [gameplay defaults](../../README.md#gameplay-defaults) for the normal build.
+See the [gameplay defaults](../../BUILDING.md#gameplay-defaults) for the normal build.
 The host uses the generated Super FX C from this build. To count
 actual transfers and cross-check the video, run these controls after
 the regular host checks.

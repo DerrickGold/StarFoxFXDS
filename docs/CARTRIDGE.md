@@ -12,7 +12,7 @@ The [ARM9 checks](../tools/reference/) exercise isolated GSU launches.
 No full-game DS speed is established.
 
 The historical commands in these notes predate the
-[gameplay defaults](../README.md#gameplay-defaults). When reproducing a
+[gameplay defaults](../BUILDING.md#gameplay-defaults). When reproducing a
 measurement, add `PERFORMANCE=0` to Make and keep the explicitly listed flags.
 
 ## Identify the input

@@ -54,9 +54,15 @@ export ROM JOBS MELONDS GUEST_OPT FIT FAST_BOOT POLYGONS CAMERA_PROBE GPU_BOUND 
 .NOTPARALLEL:
 all: release
 
-debug release regen:
+debug regen:
 	@mkdir -p "$(TMPDIR)"
 	@MAKEFLAGS= MFLAGS= sh tools/build.sh "$@"
+
+release:
+	@mkdir -p "$(TMPDIR)"
+	@GOWORK=off go test ./tools/release
+	@MAKEFLAGS= MFLAGS= sh tools/build.sh release
+	@GOWORK=off go run ./tools/release "$(ROM)"
 
 run: debug
 	@runner="$(MELONDS)"; case "$$runner" in /*) ;; */*) runner="$$PWD/$$runner" ;; esac; \
@@ -65,10 +71,11 @@ run: debug
 clean:
 	@rm -rf build/.nds-tmp build/go-cache build/host build/gpu build/core build/fit build/gen build/gsu build/tools build/game build/arm7-stock
 	@rm -f build/debug/StarFoxDS.nds build/release/StarFoxDS.nds build/build.log build/host-check.log
+	@rm -f build/release/StarFoxDS.nds.sha256 build/release/StarFoxDS-v0.1.0.zip
 
 help:
 	@echo 'PERFORMANCE=1   Gameplay defaults. Use PERFORMANCE=0 for the previous baseline.'
-	@echo 'make [release]  External sf.sfc on DLDI (build/release/StarFoxDS.nds)'
+	@echo 'make [release]  External sf.sfc on DLDI. Write the NDS, ZIP and SHA-256 file to build/release/'
 	@echo 'make debug      Private test cartridge with embedded ROM (build/debug/StarFoxDS.nds)'
 	@echo 'make run        Launch the debug cartridge in timed 4 MiB melonDS interpreter mode'
 	@echo 'DISCOVERY=1     Experimental callback discovery and sparse runtime (see docs/CARTRIDGE.md)'

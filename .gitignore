@@ -1,9 +1,16 @@
 # Local inputs, suspend data and probe outputs
-*.sfc
-*.smc
+*.[sS][fF][cC]
+*.[sS][mM][cC]
 *.srm
 *.sav
 *.nds
+*.nds.sha256
+*.zip
+*.img
+*.img.idx
+*.bak
+*.rom
+*.wav
 .DS_Store
 __pycache__/
 /build/
