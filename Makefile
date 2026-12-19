@@ -51,13 +51,13 @@ OBJECTS ?= $(clock_fast)
 PRESENT ?= $(PERFORMANCE)
 # Tilts the background with the ship. 0 shows it level at its middle height.
 TILT ?= $(PERFORMANCE)
-# In-between pictures of the 3D scenes (port/glide.h), an experiment: 1 starts
-# with them on, 2 with them off. A tap switches.
-GLIDE ?= 0
 # The touch menu on the bottom screen (port/menu.h), and the pictures a second
 # in flight it starts with: 10 to 20, or 0 for no limit without the menu.
 MENU ?= $(if $(filter 1-model,$(GPU3D)-$(GPU3D_PACE)),$(PERFORMANCE),0)
 LIMIT ?= $(if $(filter 1,$(MENU)),15,0)
+# Include Smooth Motion, initially off, when the player can switch it on.
+# Keep builds without the menu or the required rendering paths lightweight.
+GLIDE ?= $(if $(filter 1-1-1-1-1,$(MENU)-$(GPU3D)-$(TILT)-$(OBJECTS)-$(PRESENT)),2,0)
 COARSE ?= $(if $(filter 1,$(CLOCK_WINDOWS)),0,$(clock_fast))
 MELONDS ?= $(or $(wildcard ../melonDS-bigram/build-core/melonds-stock),melonds-stock)
 export ROM JOBS MELONDS GUEST_OPT FIT FAST_BOOT POLYGONS CAMERA_PROBE GPU_BOUND CLOCKS CLOCK_LOOPS CLOCK_WINDOWS CLIP_HEIGHT GSU_CLUSTERS GSU_EDGE_LOCALS GSU_CYCLES GSU_BRANCHES GSU_MASKS GSU_LAYOUT GSU_MATH GSU_GUARDED HDMA_STABLE GPU3D GPU3D_PACE GPU3D_TEXTURES CONTACT AUDIO_STATS UPLOAD OBJECTS PRESENT TILT GLIDE MENU LIMIT COARSE
@@ -83,7 +83,7 @@ run: debug
 clean:
 	@rm -rf build/.nds-tmp build/go-cache build/host build/gpu build/core build/fit build/gen build/gsu build/tools build/game build/arm7-stock
 	@rm -f build/debug/StarFoxDS.nds build/release/StarFoxDS.nds build/build.log build/host-check.log
-	@rm -f build/release/StarFoxDS.nds.sha256 build/release/StarFoxDS-v0.4.0.zip
+	@rm -f build/release/StarFoxDS.nds.sha256 build/release/StarFoxDS-v0.4.1.zip
 
 help:
 	@echo 'PERFORMANCE=1   Gameplay defaults. Use PERFORMANCE=0 for the previous baseline.'
@@ -105,7 +105,7 @@ help:
 	@echo 'AUDIO_STATS=1 with debug adds ARM7 sample cache and load counters (measurement only)'
 	@echo 'PRESENT=1 publishes a DS frame only when the picture changes, capped at the SNES frame rate (tools/gpu3d/README.md)'
 	@echo 'TILT=1 tilts the background while the ship banks. 0 keeps it level (docs/CARTRIDGE.md)'
-	@echo 'GLIDE=0 disables interpolation. GLIDE=1 starts it on and GLIDE=2 starts it off with a menu toggle'
+	@echo 'GLIDE=$(GLIDE)  Smooth Motion. 2 includes it and starts off (default), 1 starts on, 0 omits it'
 	@echo 'MENU=1 shows flight speed, volume, debug and screen controls, plus smooth motion when GLIDE is built'
 	@echo 'LIMIT=15 starts with at most 15 pictures a second in flight, 10 to 20. The game moves once per picture. 0 without MENU: no limit'
 	@echo 'COARSE=1 with CLOCKS=1 charges each CPU block a constant and settles the clock only before device access (port/schedule.h)'

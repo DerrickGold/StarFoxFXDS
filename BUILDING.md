@@ -53,7 +53,7 @@ reads a fixed list of files and produces these outputs.
 | Output under `build/release/` | Purpose |
 | --- | --- |
 | `StarFoxDS.nds` | Original DS cartridge, external ROM required |
-| `StarFoxDS-v0.4.0.zip` | Cartridge, player guide, release notes, screenshots and license notices |
+| `StarFoxDS-v0.4.1.zip` | Cartridge, player guide, release notes, screenshots and license notices |
 | `StarFoxDS.nds.sha256` | Digests of the cartridge and ZIP |
 
 Keep the ZIP and checksum file as release assets outside Git. Use
@@ -77,7 +77,7 @@ The build prints the timing, renderer and upload switches before translation.
 | CPU | Compact `-O1`, packed runs, relocated loops, `CLOCKS=1`, `CLOCK_LOOPS=1` and `COARSE=1` |
 | Super FX | `GSU_CLUSTERS`, `GSU_EDGE_LOCALS`, `GSU_BRANCHES`, `GSU_MASKS`, `GSU_LAYOUT` and `GSU_MATH` |
 | Rendering | `GPU3D=1`, `GPU3D_TEXTURES=1`, `GPU3D_PACE=model`, `PRESENT=1`, `TILT=1`, `CLIP_HEIGHT=1` and `HDMA_STABLE=1`. `POLYGONS=1` counts with `GPU3D=0` only |
-| Touch menu | `MENU=1`, flight picture limit `LIMIT=15`, interpolation disabled (`GLIDE=0`) |
+| Touch menu | `MENU=1`, flight picture limit `LIMIT=15`, Smooth Motion available and initially off (`GLIDE=2`) |
 | Game hooks | Guarded object contact checks (`CONTACT=1`), passes over the live objects (`OBJECTS=1`) and native sound bank transfers (`UPLOAD=1`) |
 | Memory and boot | `FIT=1`, paged ROM and ARM7 audio. `FAST_BOOT=1` with `UPLOAD=0` only |
 
@@ -87,12 +87,19 @@ initial maximum pictures per second during flight. `make debug MENU=0`
 restores the status panel and defaults to uncapped flight. Timing replays
 with `GPU3D_PACE=oracle` require `MENU=0 LIMIT=0` and select both automatically.
 
-For [experimental interpolation](docs/CARTRIDGE.md#in-between-pictures), use
-`make debug GLIDE=1` to start with smooth motion on or `GLIDE=2` to start
-with it off. Both add a **SMOOTH MOTION** switch when the menu is enabled.
-The DS draws intermediate pictures without advancing the game. This costs
-memory and adds display latency even when the switch is off. The option
-requires `GPU3D=1 TILT=1 OBJECTS=1 PRESENT=1`.
+### Smooth Motion
+
+Both `make release` and `make debug` include the [interpolation switch](docs/CARTRIDGE.md#in-between-pictures). The DS draws intermediate pictures without advancing the game. The flight limit defaults to 15 with either switch setting.
+
+| Build setting | Player experience |
+| --- | --- |
+| `GLIDE=2` (default) | Smooth Motion starts off. Tap the switch to enable it. |
+| `GLIDE=1` | Smooth Motion starts on. Tap the switch to disable it. |
+| `GLIDE=0` | Omit interpolation and its switch to save memory and reduce display latency. |
+
+Including interpolation uses about 49 KB of extra heap and adds one refresh of display latency even with the switch off. The default falls back to `GLIDE=0` for builds without the menu or any required feature (`GPU3D=1 TILT=1 OBJECTS=1 PRESENT=1`). Explicit overrides still apply.
+
+### Rendering and audio
 
 The [3D renderer](tools/gpu3d/README.md) draws supported shapes using the
 DS geometry engine. Textures use VRAM bank D, leaving bank C for the ARM7

@@ -3115,14 +3115,14 @@ drawing more pictures through the game's own loop makes it faster.
 
 ### In-between pictures
 
-An experiment, off by default: `make debug GLIDE=1`. The game moves everything
+The standard builds include experimental interpolation with the switch off (`GLIDE=2`). The game moves everything
 once per picture (the section above), 13 times a second in level 1 and 18 in
-level 2, so more pictures through its own loop would be a faster game. `GLIDE=1`
+level 2, so more pictures through its own loop would be a faster game. Smooth Motion
 leaves the loop alone. The DS draws the scene it already has again at every
 refresh, with every object part of the way from where the last picture had it
 (`port/glide.h`). Game speed, input and objects do not change.
 
-`GLIDE=1` starts with it on, `GLIDE=2` with it off. `SMOOTH MOTION` in the
+`GLIDE=1` starts with it on, `GLIDE=2` with it off. `GLIDE=0` omits it. `SMOOTH MOTION` in the
 bottom screen's menu (the next section) turns it on or off. A move goes from the
 last picture to the new one, which shows things about 2.3 to 2.6 refreshes
 late. Off shows the new picture at once. Both show a picture one refresh
@@ -3225,7 +3225,7 @@ Paths not taken:
 on the bottom screen (`port/menu.h`, with `SNESDS_TOUCH_MENU` in snesrecomp-nds).
 The game uses every button, so it is worked by touch:
 
-- `SMOOTH MOTION` turns the in-between pictures on or off. Only with `GLIDE`.
+- `SMOOTH MOTION` turns the in-between pictures on or off. Included by default and initially off.
 - `FX FRAME LIMIT` is the most Super FX pictures a second in flight, 10 to 20. The
   rest of the game still runs 60 times a second.
 - `VOLUME` has ten steps and silence. The loudest is the loudness without a menu.

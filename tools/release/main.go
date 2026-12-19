@@ -16,7 +16,7 @@ import (
 const (
 	releaseDir = "build/release"
 	player     = "StarFoxDS.nds"
-	bundle     = "StarFoxDS-v0.4.0.zip"
+	bundle     = "StarFoxDS-v0.4.1.zip"
 )
 
 // NitroFS has one root directory, with file ID 0 pointing to port.txt.
